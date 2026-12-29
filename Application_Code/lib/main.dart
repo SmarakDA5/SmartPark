@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'screens/nearby_lots_screen.dart';
+import 'services/location_service.dart';
 import 'services/settings_store.dart';
+import 'theme/app_theme.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -15,14 +17,11 @@ class SmartParkApp extends StatelessWidget {
     return MaterialApp(
       title: 'SmartPark',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF1E88E5),
-          brightness: Brightness.dark,
-        ),
-        useMaterial3: true,
+      theme: buildSmartParkTheme(),
+      home: NearbyLotsScreen(
+        settingsStore: SettingsStore(),
+        locationService: LocationService(),
       ),
-      home: NearbyLotsScreen(settingsStore: SettingsStore()),
     );
   }
 }

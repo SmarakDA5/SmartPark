@@ -47,6 +47,7 @@ const MAX_RADIUS_M = 25000;
 const MAX_CANDIDATES = 25;
 
 const app = express();
+app.disable("x-powered-by");
 
 app.use((req, res, next) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -172,8 +173,8 @@ app.get("/api/parking/nearby", async (req, res) => {
     let distanceSource = "straight_line";
 
     if (matrix) {
-      distanceSource = "openrouteservice";
       const { distRow, durRow } = matrix;
+      let orsResolvedAny = false;
 
       for (let i = 0; i < candidates.length; i++) {
         const lot = candidates[i];
@@ -182,6 +183,7 @@ app.get("/api/parking/nearby", async (req, res) => {
           typeof rawDist === "number" && Number.isFinite(rawDist);
 
         if (hasRoadDist) {
+          orsResolvedAny = true;
           const roadDistanceM = Math.round(rawDist);
           if (roadDistanceM > radiusM) continue;
 
@@ -197,7 +199,6 @@ app.get("/api/parking/nearby", async (req, res) => {
             eta_seconds: etaSeconds,
           });
         } else if ((lot.straight_line_m ?? Infinity) <= radiusM) {
-          // Retain off-road/private-campus lots that ORS could not snap
           results.push({
             ...lot,
             road_distance_m: null,
@@ -205,6 +206,8 @@ app.get("/api/parking/nearby", async (req, res) => {
           });
         }
       }
+
+      distanceSource = orsResolvedAny ? "openrouteservice" : "straight_line";
 
       results.sort((a, b) => {
         const da = a.road_distance_m ?? a.straight_line_m ?? 1e9;

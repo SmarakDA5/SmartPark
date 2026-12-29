@@ -30,7 +30,7 @@ class ParkingApi {
           .get(Uri.parse('$_baseUrl/health'))
           .timeout(const Duration(seconds: 15));
     } catch (_) {
-      // Cold-start wake-up is best-effort; main search uses full 65 s timeout
+      // Best-effort wake-up for Render free tier
     }
   }
 
@@ -41,7 +41,7 @@ class ParkingApi {
   }) async {
     if (!isConfigured) {
       throw Exception(
-        'Render Server URL is not configured. Open Settings to enter your live URL.',
+        'Render Server URL is not configured. Open Settings to set your live URL or enable Demo Preview.',
       );
     }
 
@@ -62,7 +62,7 @@ class ParkingApi {
   Future<ParkingLot> fetchLotSnapshot(String deviceId) async {
     if (!isConfigured) {
       throw Exception(
-        'Render Server URL is not configured. Open Settings to enter your live URL.',
+        'Render Server URL is not configured. Open Settings to set your live URL.',
       );
     }
 

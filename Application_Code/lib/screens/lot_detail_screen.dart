@@ -2,16 +2,21 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/parking_models.dart';
 import '../services/parking_api.dart';
+import '../theme/app_theme.dart';
 import '../widgets/parking_lot_canvas.dart';
 
 class LotDetailScreen extends StatefulWidget {
   final ParkingLot initialLot;
   final ParkingApi api;
+  final bool isDemoMode;
+  final ValueChanged<ParkingLot>? onLotUpdated;
 
   const LotDetailScreen({
     super.key,
     required this.initialLot,
     required this.api,
+    this.isDemoMode = false,
+    this.onLotUpdated,
   });
 
   @override
@@ -27,15 +32,25 @@ class _LotDetailScreenState extends State<LotDetailScreen> {
   @override
   void initState() {
     super.initState();
-    // Renders immediately from slots bundled in the nearby search response
+    // Renders immediately from slots bundled in the nearby search payload
     _lot = widget.initialLot;
   }
 
   Future<void> _manualRefresh() async {
+    if (widget.isDemoMode) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Demo mode active — disable Demo Mode in Settings for live refresh.'),
+        ),
+      );
+      return;
+    }
+
     setState(() {
       _refreshing = true;
       _error = null;
     });
+
     try {
       final fresh = await widget.api.fetchLotSnapshot(_lot.deviceId);
       if (!mounted) return;
@@ -53,6 +68,7 @@ class _LotDetailScreenState extends State<LotDetailScreen> {
         _lot = updated;
         _selectedSlot = refreshedSelection;
       });
+      widget.onLotUpdated?.call(updated);
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
@@ -66,7 +82,10 @@ class _LotDetailScreenState extends State<LotDetailScreen> {
       'https://www.google.com/maps/dir/?api=1'
       '&destination=${_lot.latitude},${_lot.longitude}&travelmode=driving',
     );
-    final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    var launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (!launched) {
+      launched = await launchUrl(uri, mode: LaunchMode.platformDefault);
+    }
     if (!launched && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Could not open Maps application.')),
@@ -82,7 +101,7 @@ class _LotDetailScreenState extends State<LotDetailScreen> {
       final mins = (_lot.etaSeconds! / 60).ceil();
       return '$distStr • ~$mins min drive';
     }
-    return '$distStr (straight line)';
+    return '$distStr (approx.)';
   }
 
   String _formatUpdatedAgo() {
@@ -115,46 +134,56 @@ class _LotDetailScreenState extends State<LotDetailScreen> {
         ],
       ),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
         children: [
+          // Top stat cards
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '${_lot.freeCount} of ${_lot.activeSlots} spots free',
-                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '${_formatDistance()} • ${_formatUpdatedAgo()}',
-                      style: Theme.of(context).textTheme.bodyMedium,
-                    ),
-                  ],
+                child: _StatTile(
+                  label: 'Available',
+                  value: '${_lot.freeCount}',
+                  valueColor: AppColors.free,
                 ),
               ),
-              const SizedBox(width: 8),
-              Chip(
-                label: Text(_lot.camOnline ? 'ONLINE' : 'OFFLINE'),
-                backgroundColor: _lot.camOnline
-                    ? const Color(0xFF2E7D32)
-                    : const Color(0xFF616161),
-                labelStyle: const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
+              const SizedBox(width: 10),
+              Expanded(
+                child: _StatTile(
+                  label: 'Occupied',
+                  value: '${_lot.occupiedCount}',
+                  valueColor: AppColors.occupied,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _StatTile(
+                  label: 'Camera',
+                  value: _lot.camOnline ? 'ONLINE' : 'OFFLINE',
+                  valueColor:
+                      _lot.camOnline ? AppColors.free : AppColors.textMuted,
                 ),
               ),
             ],
           ),
+          const SizedBox(height: 12),
+          Text(
+            '${_formatDistance()} • ${_formatUpdatedAgo()}',
+            style: const TextStyle(color: AppColors.textMuted, fontSize: 13),
+          ),
           if (_error != null) ...[
-            const SizedBox(height: 12),
-            Text(_error!, style: const TextStyle(color: Colors.redAccent)),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: const Color.fromRGBO(255, 82, 82, 0.12),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppColors.occupied),
+              ),
+              child: Text(
+                _error!,
+                style: const TextStyle(color: AppColors.occupied, fontSize: 13),
+              ),
+            ),
           ],
           const SizedBox(height: 16),
           ParkingLotCanvas(
@@ -166,16 +195,16 @@ class _LotDetailScreenState extends State<LotDetailScreen> {
           const Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              _LegendDot(color: Color(0xFF43A047), label: 'Empty'),
+              _LegendDot(color: AppColors.free, label: 'Empty'),
               SizedBox(width: 24),
-              _LegendDot(color: Color(0xFFE53935), label: 'Occupied'),
+              _LegendDot(color: AppColors.occupied, label: 'Occupied'),
             ],
           ),
-          const SizedBox(height: 8),
-          Text(
+          const SizedBox(height: 6),
+          const Text(
             'Tap any bay to inspect • Pinch to zoom',
             textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.bodySmall,
+            style: TextStyle(color: AppColors.textMuted, fontSize: 12),
           ),
           if (_selectedSlot != null) ...[
             const SizedBox(height: 14),
@@ -183,21 +212,25 @@ class _LotDetailScreenState extends State<LotDetailScreen> {
               child: ListTile(
                 leading: CircleAvatar(
                   backgroundColor: _selectedSlot!.isOccupied
-                      ? const Color(0xFFE53935)
-                      : const Color(0xFF43A047),
-                  foregroundColor: Colors.white,
-                  child: Text(_selectedSlot!.label),
+                      ? AppColors.occupied
+                      : AppColors.free,
+                  foregroundColor: Colors.black,
+                  child: Text(
+                    _selectedSlot!.label,
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
                 ),
                 title: Text(
                   _selectedSlot!.isOccupied
                       ? 'Slot ${_selectedSlot!.label} — Occupied'
                       : 'Slot ${_selectedSlot!.label} — Available',
-                  style: const TextStyle(fontWeight: FontWeight.w600),
+                  style: const TextStyle(fontWeight: FontWeight.w700),
                 ),
                 subtitle: Text(
-                  'Pos (${_selectedSlot!.posX.toStringAsFixed(2)}, '
+                  'Board pos (${_selectedSlot!.posX.toStringAsFixed(2)}, '
                   '${_selectedSlot!.posY.toStringAsFixed(2)}) • '
                   'Angle ${_selectedSlot!.angleDeg.round()}°',
+                  style: const TextStyle(color: AppColors.textMuted),
                 ),
                 trailing: IconButton(
                   icon: const Icon(Icons.close),
@@ -207,10 +240,10 @@ class _LotDetailScreenState extends State<LotDetailScreen> {
             ),
           ],
           if (freeSlots.isNotEmpty) ...[
-            const SizedBox(height: 16),
-            Text(
+            const SizedBox(height: 18),
+            const Text(
               'Available Bays',
-              style: Theme.of(context).textTheme.titleSmall,
+              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
             ),
             const SizedBox(height: 8),
             Wrap(
@@ -222,33 +255,74 @@ class _LotDetailScreenState extends State<LotDetailScreen> {
                   avatar: const Icon(
                     Icons.local_parking,
                     size: 16,
-                    color: Color(0xFF43A047),
+                    color: AppColors.free,
                   ),
                   label: Text(slot.label),
                   side: isSelected
                       ? const BorderSide(color: Colors.white, width: 1.5)
-                      : null,
+                      : const BorderSide(color: AppColors.border),
                   onPressed: () => setState(() => _selectedSlot = slot),
                 );
               }).toList(),
             ),
           ],
-          const SizedBox(height: 20),
+          const SizedBox(height: 22),
           FilledButton.icon(
             onPressed: _openNavigation,
             icon: const Icon(Icons.directions),
             label: const Text('Navigate to Parking Lot'),
             style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 14),
+              padding: const EdgeInsets.symmetric(vertical: 15),
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           Text(
-            'Node ID: ${_lot.deviceId} • '
+            'Node ${_lot.deviceId} • '
             '${_lot.latitude.toStringAsFixed(5)}, '
             '${_lot.longitude.toStringAsFixed(5)}',
             textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.bodySmall,
+            style: const TextStyle(color: AppColors.textMuted, fontSize: 12),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StatTile extends StatelessWidget {
+  final String label;
+  final String value;
+  final Color valueColor;
+
+  const _StatTile({
+    required this.label,
+    required this.value,
+    required this.valueColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 10),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        children: [
+          Text(
+            value,
+            style: TextStyle(
+              color: valueColor,
+              fontSize: 18,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            label,
+            style: const TextStyle(color: AppColors.textMuted, fontSize: 12),
           ),
         ],
       ),
@@ -266,15 +340,15 @@ class _LegendDot extends StatelessWidget {
     return Row(
       children: [
         Container(
-          width: 14,
-          height: 14,
+          width: 12,
+          height: 12,
           decoration: BoxDecoration(
             color: color,
-            borderRadius: BorderRadius.circular(4),
+            borderRadius: BorderRadius.circular(3),
           ),
         ),
         const SizedBox(width: 6),
-        Text(label),
+        Text(label, style: const TextStyle(fontSize: 13)),
       ],
     );
   }

@@ -1,3 +1,31 @@
+enum LocationSource {
+  gpsLive,
+  gpsCached,
+  approxNetwork,
+  manual,
+}
+
+class ResolvedLocation {
+  final double latitude;
+  final double longitude;
+  final LocationSource source;
+  final double? accuracyMeters;
+  final String? areaLabel;
+  final DateTime timestamp;
+
+  const ResolvedLocation({
+    required this.latitude,
+    required this.longitude,
+    required this.source,
+    this.accuracyMeters,
+    this.areaLabel,
+    required this.timestamp,
+  });
+
+  bool get isApproximate => source == LocationSource.approxNetwork;
+  bool get isLiveGps => source == LocationSource.gpsLive;
+}
+
 class ParkingSlot {
   final int slotIndex;
   final String status;
@@ -133,6 +161,16 @@ class NearbySearchResponse {
     required this.count,
     required this.lots,
   });
+
+  NearbySearchResponse copyWithLots(List<ParkingLot> updatedLots) =>
+      NearbySearchResponse(
+        originLat: originLat,
+        originLng: originLng,
+        radiusM: radiusM,
+        distanceSource: distanceSource,
+        count: updatedLots.length,
+        lots: updatedLots,
+      );
 
   factory NearbySearchResponse.fromJson(Map<String, dynamic> j) {
     final origin = (j['origin'] as Map<String, dynamic>?) ?? const {};
