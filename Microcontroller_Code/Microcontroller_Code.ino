@@ -456,7 +456,7 @@ bool autoDetectSlots(const uint8_t* fullFrame, const Homography& H,
           if (p > maxL) maxL = p;
         }
       }
-      int thresh = (maxL - minL < 35) ? 255 : (minL + (int)((maxL - minL) * 0.55f));
+      int thresh = (maxL - minL < 35) ? 256 : (minL + (int)((maxL - minL) * 0.55f));
       for (int y = ty * TH; y < (ty + 1) * TH; y++) {
         for (int x = tx * TW; x < (tx + 1) * TW; x++) {
           binRaw[y * RW + x] = (rectImg[y * RW + x] >= thresh) ? 1 : 0;
