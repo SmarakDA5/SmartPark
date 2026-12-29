@@ -134,17 +134,31 @@ bool initModel() {
   if (!tensor_arena) return false;
 
   const tflite::Model* model = tflite::GetModel(parking_int8_tflite);
-  static tflite::MicroMutableOpResolver<6> resolver;
-  resolver.AddConv2D();
-  resolver.AddMaxPool2D();
-  resolver.AddReshape();
-  resolver.AddFullyConnected();
-  resolver.AddSoftmax();
-  resolver.AddQuantize();
+  if (!model || model->version() != TFLITE_SCHEMA_VERSION) {
+    Serial.println("[AI] Model schema version mismatch");
+    return false;
+  }
+
+  // Matches all 8 built-in ops in model_data.h (Flatten -> Shape, StridedSlice, Pack, Reshape)
+  static tflite::MicroMutableOpResolver<8> resolver;
+  if (resolver.AddConv2D()         != kTfLiteOk ||
+      resolver.AddMaxPool2D()      != kTfLiteOk ||
+      resolver.AddShape()          != kTfLiteOk ||
+      resolver.AddStridedSlice()   != kTfLiteOk ||
+      resolver.AddPack()           != kTfLiteOk ||
+      resolver.AddReshape()        != kTfLiteOk ||
+      resolver.AddFullyConnected() != kTfLiteOk ||
+      resolver.AddSoftmax()        != kTfLiteOk) {
+    Serial.println("[AI] Op resolver registration failed");
+    return false;
+  }
 
   static tflite::MicroInterpreter static_interp(model, resolver, tensor_arena, kArenaSize);
   tfl_interp = &static_interp;
-  if (tfl_interp->AllocateTensors() != kTfLiteOk) return false;
+  if (tfl_interp->AllocateTensors() != kTfLiteOk) {
+    Serial.println("[AI] AllocateTensors failed");
+    return false;
+  }
 
   tfl_in  = tfl_interp->input(0);
   tfl_out = tfl_interp->output(0);
@@ -157,6 +171,10 @@ bool initModel() {
 
   float sc = tfl_in->params.scale;
   int32_t zp = tfl_in->params.zero_point;
+  if (sc <= 0.0f) {
+    Serial.println("[AI] Invalid input quantization scale");
+    return false;
+  }
   for (int i = 0; i < 256; i++) {
     int32_t q = (int32_t)roundf((i / 255.0f) / sc) + zp;
     quant_lut[i] = (int8_t)constrain(q, -128, 127);
