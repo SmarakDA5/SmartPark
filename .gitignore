@@ -1,0 +1,24 @@
+# Microcontroller secrets
+Microcontroller_Code/secrets.h
+
+# Render API secrets & dependencies
+Render_API/.env
+Render_API/node_modules/
+
+# Flutter build & tool artifacts
+Application_Code/.dart_tool/
+Application_Code/.packages
+Application_Code/build/
+Application_Code/.flutter-plugins
+Application_Code/.flutter-plugins-dependencies
+Application_Code/android/.gradle/
+Application_Code/android/local.properties
+Application_Code/ios/Pods/
+Application_Code/ios/.symlinks/
+
+# OS & editor clutter
+.DS_Store
+Thumbs.db
+*.iml
+.idea/
+.vscode/
