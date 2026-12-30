@@ -1,6 +1,6 @@
 // Default Render API URL (public endpoint, zero secrets).
 // Can also be changed inside the app's Settings sheet without rebuilding.
-const String kDefaultRenderBaseUrl = 'https://YOUR-RENDER-SERVICE.onrender.com';
+const String kDefaultRenderBaseUrl = 'https://smartpark-n17i.onrender.com';
 
 const List<int> kRadiusOptionsMeters = [200, 1000, 2000, 3000, 5000];
 const int kDefaultRadiusMeters = 3000;
