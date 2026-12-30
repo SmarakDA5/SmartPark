@@ -37,8 +37,8 @@ alter table public.parking_slots
   add column if not exists slot_h real not null default 0.22,
   add column if not exists angle_deg real not null default 0.0;
 
-create index if not exists idx_parking_slots_device
-  on public.parking_slots (device_id, slot_index);
+-- Drop redundant index (primary key (device_id, slot_index) already indexes these exact columns)
+drop index if exists public.idx_parking_slots_device;
 
 -- 3. Atomic write RPC called directly by each ESP32-CAM
 drop function if exists public.sync_device_parking_state(text, text, int, text, boolean, int);
@@ -84,7 +84,7 @@ begin
   end if;
 
   slot_arr := p_slots_json::jsonb;
-  if jsonb_typeof(slot_arr) <> 'array' or jsonb_array_length(slot_arr) < 8 then
+  if jsonb_typeof(slot_arr) <> 'array' or jsonb_array_length(slot_arr) <> 8 then
     raise exception 'p_slots_json must be a JSON array with 8 slot entries';
   end if;
 
@@ -233,7 +233,7 @@ as $$
   ) c;
 $$;
 
--- 5. Single-lot manual refresh RPC (Neon only, zero Google API cost)
+-- 5. Single-lot manual refresh RPC (Neon only, zero ORS API cost)
 create or replace function public.get_lot_snapshot(p_device_id text)
 returns jsonb
 language sql
