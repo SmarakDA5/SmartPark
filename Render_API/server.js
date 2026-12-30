@@ -31,13 +31,30 @@ if (fs.existsSync(envPath)) {
 
 const rawDbUrl = (process.env.DATABASE_URL || "")
   .trim()
-  .replace(/^['"]|['"]$/g, "");
+  .replace(/^['"]|['"]$/g, "")
+  .replace(/^psql\s+/i, "")
+  .trim()
+  .replace(/^['"]|['"]$/g, "")
+  .trim();
 if (!rawDbUrl) {
   console.error("Fatal: DATABASE_URL environment variable is not set.");
   process.exit(1);
 }
 
 const sql = neon(rawDbUrl);
+
+function formatDbError(err) {
+  const code = err?.code || err?.cause?.code || null;
+  const rawMsg =
+    (typeof err?.message === "string" && err.message) ||
+    (typeof err?.cause?.message === "string" && err.cause.message) ||
+    "Unknown database error";
+  const detail = rawMsg
+    .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, "[redacted-db-url]")
+    .replace(/(password|secret|token)\s*[:=]\s*\S+/gi, "$1=[redacted]")
+    .slice(0, 220);
+  return { code, detail };
+}
 const RAW_ORS_KEY = (process.env.ORS_API_KEY || "").trim();
 const ORS_API_KEY =
   RAW_ORS_KEY && !RAW_ORS_KEY.startsWith("YOUR_") ? RAW_ORS_KEY : "";
@@ -241,9 +258,11 @@ app.get("/api/parking/nearby", async (req, res) => {
     });
   } catch (err) {
     console.error("[/api/parking/nearby]", err);
+    const dbErr = formatDbError(err);
     return res.status(500).json({
       error: "Failed to query parking lots",
-      code: err?.code || null,
+      code: dbErr.code,
+      detail: dbErr.detail,
     });
   }
 });
@@ -261,9 +280,11 @@ app.get("/api/lots/:deviceId", async (req, res) => {
     return res.json(snapshot);
   } catch (err) {
     console.error("[/api/lots/:deviceId]", err);
+    const dbErr = formatDbError(err);
     return res.status(500).json({
       error: "Failed to fetch lot snapshot",
-      code: err?.code || null,
+      code: dbErr.code,
+      detail: dbErr.detail,
     });
   }
 });
