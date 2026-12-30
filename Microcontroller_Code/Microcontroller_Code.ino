@@ -5,10 +5,12 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
+#include <WebServer.h>
 #include <ArduinoJson.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include <math.h>
 
 #include <Chirale_TensorFlowLite.h>
@@ -63,6 +65,8 @@ constexpr uint8_t CLS_EMPTY     = 0;
 constexpr uint8_t CLS_PARKED    = 1;
 constexpr uint8_t CLS_UNDEFINED = 2;
 
+constexpr bool ENABLE_DEBUG_WEB = true; // Set false for production
+
 struct Point2f { float x, y; };
 struct Homography { float a, b, c, d, e, f, g, h; };
 struct SlotQuadUV { Point2f pTL, dU, dV; };
@@ -92,6 +96,135 @@ struct DbSyncSnapshot {
 };
 
 QueueHandle_t syncQueue = nullptr;
+
+struct DebugState {
+  bool     camReady;
+  bool     hasCommitted;
+  uint8_t  committedMask;
+  uint8_t  numSlots;
+  bool     cornerLocked[4];
+  Point2f  corners[4];
+  bool     hasEval;
+  uint8_t  states[EXPECTED_SLOTS];
+  uint8_t  confs[EXPECTED_SLOTS];
+  SlotGeom geom[EXPECTED_SLOTS];
+};
+
+static uint8_t*          dbgFrameBuf = nullptr;
+static SemaphoreHandle_t dbgMutex    = nullptr;
+static DebugState        dbgState    = {};
+static WebServer         dbgServer(80);
+
+static const char DBG_HTML[] PROGMEM = R"rawliteral(<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>SmartPark CAM</title>
+<style>body{margin:10px;background:#111;color:#eee;font:13px monospace}canvas{width:100%;max-width:480px;border:1px solid #444;display:block;image-rendering:pixelated}.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}button{padding:6px 10px;background:#222;color:#eee;border:1px solid #555;cursor:pointer}#st{color:#9f9;white-space:pre-wrap}</style>
+</head><body>
+<div class=row><button id=tg>Pause</button><button id=sn>Snap</button><button id=cb>Recalibrate</button></div>
+<canvas id=c width=240 height=160></canvas><div id=st>Connecting...</div>
+<script>
+const c=document.getElementById('c'),x=c.getContext('2d'),im=x.createImageData(240,160),st=document.getElementById('st');
+let run=true,busy=false;
+document.getElementById('tg').onclick=e=>{run=!run;e.target.textContent=run?'Pause':'Resume';if(run)tick();};
+document.getElementById('sn').onclick=()=>tick(true);
+document.getElementById('cb').onclick=()=>fetch('/calib',{method:'POST'});
+async function tick(once){
+  if(busy||(!run&&!once))return; busy=true;
+  try{
+    const [fr,sr]=await Promise.all([fetch('/frame'),fetch('/state')]);
+    if(fr.ok){
+      const b=new Uint8Array(await fr.arrayBuffer()),d=im.data;
+      for(let i=0,j=0;i<b.length;i++,j+=4){d[j]=d[j+1]=d[j+2]=b[i];d[j+3]=255;}
+      x.putImageData(im,0,0);
+    }
+    if(sr.ok){
+      const s=await sr.json(),co=s.corners;
+      if(co&&co.length===4){
+        x.strokeStyle=co.every(p=>p[2])?'#0f0':'#fa0';x.lineWidth=1;x.beginPath();
+        co.forEach((p,i)=>i?x.lineTo(p[0]/2,p[1]/2):x.moveTo(p[0]/2,p[1]/2));x.closePath();x.stroke();
+        co.forEach((p,i)=>{x.fillStyle=p[2]?'#0f0':'#f33';x.fillRect(p[0]/2-3,p[1]/2-3,6,6);});
+        if(s.slots&&s.slots.length){
+          x.font='9px monospace';
+          s.slots.forEach((sl,i)=>{
+            const u=sl[0]/1000,v=sl[1]/1000;
+            const px=((1-u)*(1-v)*co[0][0]+u*(1-v)*co[1][0]+u*v*co[2][0]+(1-u)*v*co[3][0])/2;
+            const py=((1-u)*(1-v)*co[0][1]+u*(1-v)*co[1][1]+u*v*co[2][1]+(1-u)*v*co[3][1])/2;
+            x.fillStyle=sl[2]==='P'?'#f44':sl[2]==='E'?'#0f0':'#ff0';
+            x.fillText('S'+i+':'+sl[2]+sl[3],px-14,py+3);
+          });
+        }
+      }
+      st.textContent=`CAM:${s.cam?'OK':'FAIL'} Slots:${s.numSlots} Commit:${s.committed} Mask:0x${s.mask.toString(16)} SRAM:${s.sram}B RSSI:${s.rssi}dBm\n`+
+        (s.slots.length?s.slots.map((sl,i)=>`S${i}:${sl[2]}(${sl[3]}%)`).join(' '):'Waiting for corners / 8-slot calibration...');
+    }
+  }catch(e){st.textContent='Fetch error: '+e.message;}
+  busy=false;
+  if(run)setTimeout(tick,1000);
+}
+tick();
+</script></body></html>)rawliteral";
+
+static void handleDbgRoot() {
+  dbgServer.send_P(200, "text/html", DBG_HTML);
+}
+
+static void handleDbgFrame() {
+  if (!dbgFrameBuf || !dbgMutex || xSemaphoreTake(dbgMutex, pdMS_TO_TICKS(50)) != pdTRUE) {
+    dbgServer.send(503, "text/plain", "busy");
+    return;
+  }
+  dbgServer.sendHeader("Cache-Control", "no-store");
+  dbgServer.setContentLength(CV_W * CV_H);
+  dbgServer.send(200, "application/octet-stream", "");
+  dbgServer.client().write(dbgFrameBuf, CV_W * CV_H);
+  xSemaphoreGive(dbgMutex);
+}
+
+static void handleDbgState() {
+  if (!dbgMutex || xSemaphoreTake(dbgMutex, pdMS_TO_TICKS(50)) != pdTRUE) {
+    dbgServer.send(503, "application/json", "{\"error\":\"busy\"}");
+    return;
+  }
+  DebugState snap = dbgState;
+  xSemaphoreGive(dbgMutex);
+
+  JsonDocument doc;
+  doc["cam"]       = snap.camReady;
+  doc["numSlots"]  = snap.numSlots;
+  doc["committed"] = snap.hasCommitted;
+  doc["mask"]      = (unsigned int)snap.committedMask;
+  doc["sram"]      = (unsigned int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  doc["rssi"]      = (int)WiFi.RSSI();
+
+  JsonArray corners = doc["corners"].to<JsonArray>();
+  for (int i = 0; i < 4; i++) {
+    JsonArray c = corners.add<JsonArray>();
+    c.add(roundf(snap.corners[i].x));
+    c.add(roundf(snap.corners[i].y));
+    c.add(snap.cornerLocked[i]);
+  }
+
+  JsonArray slots = doc["slots"].to<JsonArray>();
+  if (snap.hasEval && snap.numSlots == EXPECTED_SLOTS) {
+    for (int i = 0; i < EXPECTED_SLOTS; i++) {
+      JsonArray s = slots.add<JsonArray>();
+      s.add(snap.geom[i].x);
+      s.add(snap.geom[i].y);
+      s.add(snap.states[i] == CLS_PARKED ? "P" : (snap.states[i] == CLS_EMPTY ? "E" : "U"));
+      s.add(snap.confs[i]);
+    }
+  }
+
+  String json;
+  serializeJson(doc, json);
+  dbgServer.sendHeader("Cache-Control", "no-store");
+  dbgServer.send(200, "application/json", json);
+}
+
+static void handleDbgCalib() {
+  calibRequested = true;
+  dbgServer.sendHeader("Cache-Control", "no-store");
+  dbgServer.send(200, "application/json", "{\"ok\":true}");
+}
 
 // PSRAM scratchpads (keeps internal SRAM open for Wi-Fi + TLS)
 static uint8_t*  cvBuf      = nullptr;
@@ -931,7 +1064,20 @@ void visionAndDecisionTask(void* pv) {
     fbFailCount = 0;
 
     downsampleToCV(fb->buf);
-    if (!updateBoardCorners()) {
+    bool cornersOk = updateBoardCorners();
+    if (ENABLE_DEBUG_WEB && dbgFrameBuf && dbgMutex && xSemaphoreTake(dbgMutex, 0) == pdTRUE) {
+      memcpy(dbgFrameBuf, cvBuf, CV_W * CV_H);
+      dbgState.camReady      = camReady;
+      dbgState.numSlots      = (uint8_t)numSlots;
+      dbgState.hasCommitted  = hasCommitted;
+      dbgState.committedMask = lastCommittedMask;
+      for (int i = 0; i < 4; i++) {
+        dbgState.cornerLocked[i] = cornerLocked[i];
+        dbgState.corners[i]      = boardCorners[i];
+      }
+      xSemaphoreGive(dbgMutex);
+    }
+    if (!cornersOk) {
       esp_camera_fb_return(fb);
       hasCandidate = false;
       stableStreak = 0;
@@ -985,6 +1131,18 @@ void visionAndDecisionTask(void* pv) {
     }
 
     evaluateAndCommit(scanCounter++, n, states, confs, geom);
+    if (ENABLE_DEBUG_WEB && dbgMutex && xSemaphoreTake(dbgMutex, 0) == pdTRUE) {
+      dbgState.numSlots      = (uint8_t)n;
+      dbgState.hasCommitted  = hasCommitted;
+      dbgState.committedMask = lastCommittedMask;
+      if (n == EXPECTED_SLOTS) {
+        memcpy(dbgState.states, states, EXPECTED_SLOTS);
+        memcpy(dbgState.confs, confs, EXPECTED_SLOTS);
+        memcpy(dbgState.geom, geom, sizeof(SlotGeom) * EXPECTED_SLOTS);
+        dbgState.hasEval = true;
+      }
+      xSemaphoreGive(dbgMutex);
+    }
 
     vTaskDelay(pdMS_TO_TICKS(50));
   }
@@ -1129,9 +1287,14 @@ void setup() {
     while (true) delay(1000);
   }
 
+  if (ENABLE_DEBUG_WEB) {
+    dbgFrameBuf = (uint8_t*)heap_caps_malloc(CV_W * CV_H, MALLOC_CAP_SPIRAM);
+    dbgMutex    = xSemaphoreCreateMutex();
+  }
+
   syncQueue = xQueueCreate(1, sizeof(DbSyncSnapshot));
 
-  if (ENABLE_NEON) {
+  if (ENABLE_NEON || ENABLE_DEBUG_WEB) {
     WiFi.persistent(false);
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
@@ -1139,6 +1302,14 @@ void setup() {
     WiFi.setSleep(false);
     WiFi.setTxPower(WIFI_POWER_11dBm);
     delay(500);
+  }
+
+  if (ENABLE_DEBUG_WEB) {
+    dbgServer.on("/", HTTP_GET, handleDbgRoot);
+    dbgServer.on("/frame", HTTP_GET, handleDbgFrame);
+    dbgServer.on("/state", HTTP_GET, handleDbgState);
+    dbgServer.on("/calib", HTTP_POST, handleDbgCalib);
+    dbgServer.begin();
   }
 
   xTaskCreatePinnedToCore(visionAndDecisionTask, "Vision_Core1", 16384, NULL, 1, NULL, 1);
@@ -1154,6 +1325,17 @@ void setup() {
 }
 
 void loop() {
+  if (ENABLE_DEBUG_WEB) {
+    dbgServer.handleClient();
+    static bool ipLogged = false;
+    if (WiFi.status() == WL_CONNECTED && !ipLogged) {
+      ipLogged = true;
+      Serial.printf("[Web] Preview ready: http://%s/\n", WiFi.localIP().toString().c_str());
+    } else if (WiFi.status() != WL_CONNECTED) {
+      ipLogged = false;
+    }
+  }
+
   static uint8_t lowStreak = 0;
   static bool latched = false;
 
