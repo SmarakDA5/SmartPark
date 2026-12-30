@@ -29,12 +29,15 @@ if (fs.existsSync(envPath)) {
   }
 }
 
-if (!process.env.DATABASE_URL) {
+const rawDbUrl = (process.env.DATABASE_URL || "")
+  .trim()
+  .replace(/^['"]|['"]$/g, "");
+if (!rawDbUrl) {
   console.error("Fatal: DATABASE_URL environment variable is not set.");
   process.exit(1);
 }
 
-const sql = neon(process.env.DATABASE_URL);
+const sql = neon(rawDbUrl);
 const RAW_ORS_KEY = (process.env.ORS_API_KEY || "").trim();
 const ORS_API_KEY =
   RAW_ORS_KEY && !RAW_ORS_KEY.startsWith("YOUR_") ? RAW_ORS_KEY : "";
@@ -147,7 +150,12 @@ app.get("/api/parking/nearby", async (req, res) => {
 
   try {
     const rows = await sql`
-      SELECT public.find_nearby_available_lots(${lat}, ${lng}, ${radiusM}, ${MAX_CANDIDATES}) AS data
+      SELECT public.find_nearby_available_lots(
+        ${lat}::double precision,
+        ${lng}::double precision,
+        ${radiusM}::double precision,
+        ${MAX_CANDIDATES}::int
+      ) AS data
     `;
     const candidates = Array.isArray(rows[0]?.data) ? rows[0].data : [];
 
@@ -233,7 +241,10 @@ app.get("/api/parking/nearby", async (req, res) => {
     });
   } catch (err) {
     console.error("[/api/parking/nearby]", err);
-    return res.status(500).json({ error: "Failed to query parking lots" });
+    return res.status(500).json({
+      error: "Failed to query parking lots",
+      code: err?.code || null,
+    });
   }
 });
 
@@ -242,7 +253,7 @@ app.get("/api/lots/:deviceId", async (req, res) => {
   if (!deviceId) return res.status(400).json({ error: "Missing deviceId" });
 
   try {
-    const rows = await sql`SELECT public.get_lot_snapshot(${deviceId}) AS data`;
+    const rows = await sql`SELECT public.get_lot_snapshot(${deviceId}::text) AS data`;
     const snapshot = rows[0]?.data;
     if (!snapshot) return res.status(404).json({ error: "Device not found" });
 
@@ -250,7 +261,10 @@ app.get("/api/lots/:deviceId", async (req, res) => {
     return res.json(snapshot);
   } catch (err) {
     console.error("[/api/lots/:deviceId]", err);
-    return res.status(500).json({ error: "Failed to fetch lot snapshot" });
+    return res.status(500).json({
+      error: "Failed to fetch lot snapshot",
+      code: err?.code || null,
+    });
   }
 });
 
