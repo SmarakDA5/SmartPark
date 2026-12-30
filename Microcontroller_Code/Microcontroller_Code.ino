@@ -97,6 +97,35 @@ struct DbSyncSnapshot {
 
 QueueHandle_t syncQueue = nullptr;
 
+// PSRAM scratchpads (keeps internal SRAM open for Wi-Fi + TLS)
+static uint8_t*  cvBuf      = nullptr;
+static uint8_t*  winVisited = nullptr;
+static uint16_t* bfsQueue   = nullptr;
+static uint8_t*  slotCrops  = nullptr;
+
+// Active slot geometry & decision state (owned strictly by Core 1)
+static bool fsMounted = false;
+int numSlots = 0;
+SlotQuadUV slotQuads[MAX_SLOTS];
+volatile bool calibRequested = false;
+
+static volatile bool calibBtnFlag = false;
+
+Point2f boardCorners[4] = { {30, 20}, {FULL_W - 30, 20}, {FULL_W - 30, FULL_H - 20}, {30, FULL_H - 20} };
+bool    cornerLocked[4] = {false, false, false, false};
+uint8_t cornerMisses[4] = {0, 0, 0, 0};
+
+bool     hasCandidate      = false;
+uint8_t  lastCandidateMask = 0;
+SlotGeom lastCandidateGeom[EXPECTED_SLOTS] = {};
+uint8_t  stableStreak      = 0;
+
+bool     hasCommitted        = false;
+uint8_t  lastCommittedMask   = 0;
+uint8_t  lastCommittedScanId = 0;
+SlotGeom lastCommittedGeom[EXPECTED_SLOTS] = {};
+bool     camOfflineSynced    = false;
+
 struct DebugState {
   bool     camReady;
   bool     hasCommitted;
@@ -225,35 +254,6 @@ static void handleDbgCalib() {
   dbgServer.sendHeader("Cache-Control", "no-store");
   dbgServer.send(200, "application/json", "{\"ok\":true}");
 }
-
-// PSRAM scratchpads (keeps internal SRAM open for Wi-Fi + TLS)
-static uint8_t*  cvBuf      = nullptr;
-static uint8_t*  winVisited = nullptr;
-static uint16_t* bfsQueue   = nullptr;
-static uint8_t*  slotCrops  = nullptr;
-
-// Active slot geometry & decision state (owned strictly by Core 1)
-static bool fsMounted = false;
-int numSlots = 0;
-SlotQuadUV slotQuads[MAX_SLOTS];
-bool calibRequested = false;
-
-static volatile bool calibBtnFlag = false;
-
-Point2f boardCorners[4] = { {30, 20}, {FULL_W - 30, 20}, {FULL_W - 30, FULL_H - 20}, {30, FULL_H - 20} };
-bool    cornerLocked[4] = {false, false, false, false};
-uint8_t cornerMisses[4] = {0, 0, 0, 0};
-
-bool     hasCandidate      = false;
-uint8_t  lastCandidateMask = 0;
-SlotGeom lastCandidateGeom[EXPECTED_SLOTS] = {};
-uint8_t  stableStreak      = 0;
-
-bool     hasCommitted        = false;
-uint8_t  lastCommittedMask   = 0;
-uint8_t  lastCommittedScanId = 0;
-SlotGeom lastCommittedGeom[EXPECTED_SLOTS] = {};
-bool     camOfflineSynced    = false;
 
 // ================= TFLITE MICRO (PSRAM ARENA, RAW 3-CLASS) =================
 constexpr int kArenaSize = 48 * 1024;
