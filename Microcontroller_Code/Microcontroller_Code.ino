@@ -6,6 +6,7 @@
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <WebServer.h>
+#include <ESPmDNS.h>
 #include <ArduinoJson.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -108,6 +109,7 @@ static bool fsMounted = false;
 int numSlots = 0;
 SlotQuadUV slotQuads[MAX_SLOTS];
 volatile bool calibRequested = false;
+volatile bool webClientSeen = false;
 
 static volatile bool calibBtnFlag = false;
 
@@ -192,7 +194,31 @@ async function tick(once){
 tick();
 </script></body></html>)rawliteral";
 
+const char* wifiStatusName(wl_status_t st) {
+  switch (st) {
+    case WL_IDLE_STATUS:     return "IDLE";
+    case WL_NO_SSID_AVAIL:   return "NO_SSID_AVAIL (check 2.4GHz SSID)";
+    case WL_SCAN_COMPLETED:  return "SCAN_COMPLETED";
+    case WL_CONNECTED:       return "CONNECTED";
+    case WL_CONNECT_FAILED:  return "CONNECT_FAILED (check password)";
+    case WL_CONNECTION_LOST: return "CONNECTION_LOST";
+    case WL_DISCONNECTED:    return "DISCONNECTED";
+    default:                 return "UNKNOWN";
+  }
+}
+
+void printWebPreviewUrl() {
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.printf("[Web] Live Preview: http://%s/  (or http://smartpark-cam.local/)\n",
+                  WiFi.localIP().toString().c_str());
+  } else {
+    Serial.printf("[WiFi] Connecting to \"%s\"... status=%s\n",
+                  WIFI_SSID, wifiStatusName(WiFi.status()));
+  }
+}
+
 static void handleDbgRoot() {
+  webClientSeen = true;
   dbgServer.send_P(200, "text/html", DBG_HTML);
 }
 
@@ -994,6 +1020,8 @@ void pollCalibTriggers() {
       if (strstr(cmdBuf, "CALIB") != nullptr) {
         calibRequested = true;
         Serial.printf("[%s] Recalibration requested via Serial\n", DEVICE_ID);
+      } else if (strcmp(cmdBuf, "IP") == 0) {
+        printWebPreviewUrl();
       }
       cmdPos = 0;
     } else if (cmdPos < sizeof(cmdBuf) - 1) {
@@ -1327,12 +1355,37 @@ void setup() {
 void loop() {
   if (ENABLE_DEBUG_WEB) {
     dbgServer.handleClient();
-    static bool ipLogged = false;
-    if (WiFi.status() == WL_CONNECTED && !ipLogged) {
-      ipLogged = true;
-      Serial.printf("[Web] Preview ready: http://%s/\n", WiFi.localIP().toString().c_str());
-    } else if (WiFi.status() != WL_CONNECTED) {
-      ipLogged = false;
+    static bool wifiWasUp = false;
+    static unsigned long lastUrlLogMs = 0;
+    static unsigned long lastWifiRetryMs = 0;
+
+    if (WiFi.status() == WL_CONNECTED) {
+      if (!wifiWasUp) {
+        wifiWasUp = true;
+        MDNS.begin("smartpark-cam");
+        printWebPreviewUrl();
+        lastUrlLogMs = millis();
+      } else if (!webClientSeen && (millis() - lastUrlLogMs >= 5000)) {
+        printWebPreviewUrl();
+        lastUrlLogMs = millis();
+      }
+    } else {
+      if (wifiWasUp) {
+        wifiWasUp = false;
+        webClientSeen = false;
+        MDNS.end();
+      }
+      if (millis() - lastUrlLogMs >= 5000) {
+        printWebPreviewUrl();
+        lastUrlLogMs = millis();
+      }
+      if (millis() - lastWifiRetryMs >= WIFI_RETRY_MS) {
+        lastWifiRetryMs = millis();
+        Serial.println("[WiFi] Retrying connection...");
+        WiFi.disconnect(false);
+        WiFi.begin(WIFI_SSID, WIFI_PASS);
+        WiFi.setTxPower(WIFI_POWER_11dBm);
+      }
     }
   }
 
