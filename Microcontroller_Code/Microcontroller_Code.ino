@@ -1,6 +1,7 @@
 #include "Arduino.h"
 #include "esp_camera.h"
 #include "esp_heap_caps.h"
+#include "driver/ledc.h"
 #include "LittleFS.h"
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
@@ -41,6 +42,9 @@
 
 // Optional physical recalibration button: momentary switch between GPIO 13 and GND
 #define CALIB_BTN_PIN  13
+#define FLASH_LED_PIN  4
+
+constexpr uint8_t DEFAULT_FLASH_LEVEL = 48; // ~19% PWM duty (safe for USB power & exposure)
 
 constexpr int FULL_W = 480, FULL_H = 320;
 constexpr int CV_W   = 240, CV_H   = 160;
@@ -110,6 +114,33 @@ int numSlots = 0;
 SlotQuadUV slotQuads[MAX_SLOTS];
 volatile bool calibRequested = false;
 volatile bool webClientSeen = false;
+volatile uint8_t flashLevel = 0;
+
+void initFlashPwm() {
+  ledc_timer_config_t timerCfg = {};
+  timerCfg.speed_mode      = LEDC_LOW_SPEED_MODE;
+  timerCfg.duty_resolution = LEDC_TIMER_8_BIT;
+  timerCfg.timer_num       = LEDC_TIMER_2; // Isolated from camera LEDC_TIMER_0
+  timerCfg.freq_hz         = 5000;
+  timerCfg.clk_cfg         = LEDC_AUTO_CLK;
+  ledc_timer_config(&timerCfg);
+
+  ledc_channel_config_t chanCfg = {};
+  chanCfg.gpio_num   = FLASH_LED_PIN;
+  chanCfg.speed_mode = LEDC_LOW_SPEED_MODE;
+  chanCfg.channel    = LEDC_CHANNEL_4; // Isolated from camera LEDC_CHANNEL_0
+  chanCfg.intr_type  = LEDC_INTR_DISABLE;
+  chanCfg.timer_sel  = LEDC_TIMER_2;
+  chanCfg.duty       = 0;
+  chanCfg.hpoint     = 0;
+  ledc_channel_config(&chanCfg);
+}
+
+void setFlashLevel(uint8_t level) {
+  flashLevel = level;
+  ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_4, level);
+  ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_4);
+}
 
 static volatile bool calibBtnFlag = false;
 
@@ -150,14 +181,16 @@ static const char DBG_HTML[] PROGMEM = R"rawliteral(<!doctype html><html><head><
 <title>SmartPark CAM</title>
 <style>body{margin:10px;background:#111;color:#eee;font:13px monospace}canvas{width:100%;max-width:480px;border:1px solid #444;display:block;image-rendering:pixelated}.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}button{padding:6px 10px;background:#222;color:#eee;border:1px solid #555;cursor:pointer}#st{color:#9f9;white-space:pre-wrap}</style>
 </head><body>
-<div class=row><button id=tg>Pause</button><button id=sn>Snap</button><button id=cb>Recalibrate</button></div>
+<div class=row><button id=tg>Pause</button><button id=sn>Snap</button><button id=cb>Recalibrate</button><button id=fb>Flash</button><input id=fl type=range min=0 max=255 value=48 title="Flash"></div>
 <canvas id=c width=240 height=160></canvas><div id=st>Connecting...</div>
 <script>
-const c=document.getElementById('c'),x=c.getContext('2d'),im=x.createImageData(240,160),st=document.getElementById('st');
+const c=document.getElementById('c'),x=c.getContext('2d'),im=x.createImageData(240,160),st=document.getElementById('st'),fl=document.getElementById('fl');
 let run=true,busy=false;
 document.getElementById('tg').onclick=e=>{run=!run;e.target.textContent=run?'Pause':'Resume';if(run)tick();};
 document.getElementById('sn').onclick=()=>tick(true);
 document.getElementById('cb').onclick=()=>fetch('/calib',{method:'POST'});
+document.getElementById('fb').onclick=async()=>{const r=await fetch('/flash',{method:'POST'});if(r.ok){const j=await r.json();fl.value=j.flash;}};
+fl.onchange=()=>fetch('/flash?level='+fl.value,{method:'POST'});
 async function tick(once){
   if(busy||(!run&&!once))return; busy=true;
   try{
@@ -184,7 +217,8 @@ async function tick(once){
           });
         }
       }
-      st.textContent=`CAM:${s.cam?'OK':'FAIL'} Slots:${s.numSlots} Commit:${s.committed} Mask:0x${s.mask.toString(16)} SRAM:${s.sram}B RSSI:${s.rssi}dBm\n`+
+      if(document.activeElement!==fl&&typeof s.flash==='number')fl.value=s.flash;
+      st.textContent=`CAM:${s.cam?'OK':'FAIL'} Slots:${s.numSlots} Commit:${s.committed} Mask:0x${s.mask.toString(16)} SRAM:${s.sram}B RSSI:${s.rssi}dBm Flash:${s.flash}\n`+
         (s.slots.length?s.slots.map((sl,i)=>`S${i}:${sl[2]}(${sl[3]}%)`).join(' '):'Waiting for corners / 8-slot calibration...');
     }
   }catch(e){st.textContent='Fetch error: '+e.message;}
@@ -249,6 +283,7 @@ static void handleDbgState() {
   doc["mask"]      = (unsigned int)snap.committedMask;
   doc["sram"]      = (unsigned int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   doc["rssi"]      = (int)WiFi.RSSI();
+  doc["flash"]     = (unsigned int)flashLevel;
 
   JsonArray corners = doc["corners"].to<JsonArray>();
   for (int i = 0; i < 4; i++) {
@@ -279,6 +314,18 @@ static void handleDbgCalib() {
   calibRequested = true;
   dbgServer.sendHeader("Cache-Control", "no-store");
   dbgServer.send(200, "application/json", "{\"ok\":true}");
+}
+
+static void handleDbgFlash() {
+  int lvl = flashLevel ? 0 : DEFAULT_FLASH_LEVEL;
+  if (dbgServer.hasArg("level")) {
+    lvl = constrain(dbgServer.arg("level").toInt(), 0, 255);
+  }
+  setFlashLevel((uint8_t)lvl);
+  char resp[32];
+  snprintf(resp, sizeof(resp), "{\"flash\":%u}", (unsigned)flashLevel);
+  dbgServer.sendHeader("Cache-Control", "no-store");
+  dbgServer.send(200, "application/json", resp);
 }
 
 // ================= TFLITE MICRO (PSRAM ARENA, RAW 3-CLASS) =================
@@ -1022,6 +1069,11 @@ void pollCalibTriggers() {
         Serial.printf("[%s] Recalibration requested via Serial\n", DEVICE_ID);
       } else if (strcmp(cmdBuf, "IP") == 0) {
         printWebPreviewUrl();
+      } else if (strncmp(cmdBuf, "FLASH", 5) == 0) {
+        int lvl = (cmdBuf[5] == ' ') ? constrain(atoi(cmdBuf + 6), 0, 255)
+                                     : (flashLevel ? 0 : DEFAULT_FLASH_LEVEL);
+        setFlashLevel((uint8_t)lvl);
+        Serial.printf("[%s] Flash level set to %u / 255\n", DEVICE_ID, (unsigned)flashLevel);
       }
       cmdPos = 0;
     } else if (cmdPos < sizeof(cmdBuf) - 1) {
@@ -1292,6 +1344,7 @@ void neonTask(void* pv) {
 void setup() {
   Serial.begin(115200);
   pinMode(CALIB_BTN_PIN, INPUT_PULLUP);
+  initFlashPwm();
 
   cvBuf      = (uint8_t*)heap_caps_malloc(CV_W * CV_H, MALLOC_CAP_SPIRAM);
   winVisited = (uint8_t*)heap_caps_malloc(MAX_WIN_W * MAX_WIN_H, MALLOC_CAP_SPIRAM);
@@ -1337,9 +1390,11 @@ void setup() {
     dbgServer.on("/frame", HTTP_GET, handleDbgFrame);
     dbgServer.on("/state", HTTP_GET, handleDbgState);
     dbgServer.on("/calib", HTTP_POST, handleDbgCalib);
+    dbgServer.on("/flash", HTTP_POST, handleDbgFlash);
     dbgServer.begin();
   }
 
+  setFlashLevel(DEFAULT_FLASH_LEVEL);
   xTaskCreatePinnedToCore(visionAndDecisionTask, "Vision_Core1", 16384, NULL, 1, NULL, 1);
 
   if (ENABLE_NEON) {
