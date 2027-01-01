@@ -37,7 +37,7 @@
 #define CALIB_BTN_PIN  13
 #define FLASH_LED_PIN  4
 
-constexpr int FULL_W = 240, FULL_H = 160;
+constexpr int FULL_W = 160, FULL_H = 120;
 constexpr int MODEL_W = FAST_CNN_W, MODEL_H = FAST_CNN_H; // 24x24
 constexpr int SLOT_BYTES = MODEL_W * MODEL_H;             // 576 B
 
@@ -80,7 +80,7 @@ struct SavedSlotFile {
   uint8_t  count;
   SlotQuadUV quads[MAX_SLOTS];
 };
-constexpr uint32_t SLOT_FILE_MAGIC = 0x504B3646; // "PK6F" (invalidates old layouts)
+constexpr uint32_t SLOT_FILE_MAGIC = 0x504B3747; // "PK7G" (invalidates old HQVGA layouts)
 
 struct DbSyncSnapshot {
   uint8_t  mask;
@@ -245,7 +245,7 @@ bool autoDetectSlots(const uint8_t* srcFrame, SlotQuadUV outQuads[MAX_SLOTS], in
         }
       }
 
-      if (tail < 200 || tail > 6500) continue;
+      if (tail < 90 || tail > 3500) continue;
 
       float cx = sumX / tail, cy = sumY / tail;
       float mu20 = 0, mu02 = 0, mu11 = 0;
@@ -285,7 +285,7 @@ bool autoDetectSlots(const uint8_t* srcFrame, SlotQuadUV outQuads[MAX_SLOTS], in
 
       float aspect = L / W;
       float rectFill = (float)tail / (W * L);
-      if (W < 12.0f || L < 18.0f || aspect < 1.10f || aspect > 3.4f || rectFill < 0.62f) continue;
+      if (W < 8.0f || L < 12.0f || aspect < 1.10f || aspect > 3.4f || rectFill < 0.60f) continue;
 
       int whiteHits = 0;
       for (int gy = 0; gy < 10; gy++) {
@@ -470,9 +470,9 @@ bool initCameraWithRetry() {
   config.pin_vsync = VSYNC_GPIO_NUM; config.pin_href = HREF_GPIO_NUM;
   config.pin_sccb_sda = SIOD_GPIO_NUM; config.pin_sccb_scl = SIOC_GPIO_NUM;
   config.pin_pwdn = PWDN_GPIO_NUM; config.pin_reset = RESET_GPIO_NUM;
-  config.xclk_freq_hz = 20000000;
+  config.xclk_freq_hz = 12000000;
   config.pixel_format = PIXFORMAT_GRAYSCALE;
-  config.frame_size   = FRAMESIZE_HQVGA;
+  config.frame_size   = FRAMESIZE_QQVGA;
   config.fb_count     = 2;
   config.fb_location  = CAMERA_FB_IN_PSRAM;
   config.grab_mode    = CAMERA_GRAB_LATEST;
@@ -673,7 +673,7 @@ void visionAndDecisionTask(void* pv) {
     }
 
     camera_fb_t* fb = esp_camera_fb_get();
-    if (!fb || !fb->buf || fb->len < (size_t)(FULL_W * FULL_H)) {
+    if (!fb || !fb->buf || fb->width != FULL_W || fb->height != FULL_H || fb->len < (size_t)(FULL_W * FULL_H)) {
       if (fb) esp_camera_fb_return(fb);
       if (++fbFailCount >= 5) {
         fbFailCount = 0;
@@ -897,7 +897,7 @@ void setup() {
   initFlashPwm();
 
   if (!loadSavedSlots()) {
-    Serial.printf("[%s] No valid 8-slot layout — will auto-detect bays directly on HQVGA.\n", DEVICE_ID);
+    Serial.printf("[%s] No valid 8-slot layout — will auto-detect bays directly on QQVGA.\n", DEVICE_ID);
     calibRequested = true;
   } else {
     rebuildSlotCaches();
