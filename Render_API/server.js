@@ -61,6 +61,9 @@ const ORS_API_KEY =
 
 const ORS_MATRIX_URL =
   "https://api.heigit.org/openrouteservice/v2/matrix/driving-car";
+const ORS_TIMEOUT_MS = 2500;
+const ORS_COOLDOWN_MS = 5 * 60 * 1000;
+let orsCooldownUntil = 0;
 
 const MIN_RADIUS_M = 100;
 const MAX_RADIUS_M = 25000;
@@ -91,6 +94,7 @@ app.get("/health", (_req, res) => {
 
 async function fetchOrsRouteMatrix(userLat, userLng, candidates) {
   if (!ORS_API_KEY) return null;
+  if (Date.now() < orsCooldownUntil) return null;
 
   // ORS strictly expects [longitude, latitude] order
   const locations = [
@@ -115,10 +119,13 @@ async function fetchOrsRouteMatrix(userLat, userLng, candidates) {
       Authorization: ORS_API_KEY,
     },
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(ORS_TIMEOUT_MS),
   });
 
   if (!resp.ok) {
+    if (resp.status === 429 || resp.status === 403) {
+      orsCooldownUntil = Date.now() + ORS_COOLDOWN_MS;
+    }
     const errText = await resp.text().catch(() => "");
     throw new Error(`ORS HTTP ${resp.status}: ${errText}`);
   }
