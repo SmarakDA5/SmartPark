@@ -1,6 +1,7 @@
 #include "Arduino.h"
 #include "esp_camera.h"
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "driver/ledc.h"
 #include "LittleFS.h"
 #include <WiFi.h>
@@ -38,6 +39,7 @@
 #define FLASH_LED_PIN  4
 
 constexpr int FULL_W = 160, FULL_H = 120;
+constexpr size_t FRAME_BYTES = FULL_W * FULL_H;           // 19,200 B
 constexpr int MODEL_W = FAST_CNN_W, MODEL_H = FAST_CNN_H; // 24x24
 constexpr int SLOT_BYTES = MODEL_W * MODEL_H;             // 576 B
 
@@ -57,7 +59,6 @@ constexpr unsigned long BTN_COOLDOWN_MS     = 2000;
 
 constexpr uint8_t CLS_EMPTY     = 0;
 constexpr uint8_t CLS_PARKED    = 1;
-constexpr uint8_t CLS_UNDEFINED = 2;
 
 struct Point2f { float x, y; };
 struct SlotQuadUV { Point2f pTL, dU, dV; };
@@ -80,7 +81,7 @@ struct SavedSlotFile {
   uint8_t  count;
   SlotQuadUV quads[MAX_SLOTS];
 };
-constexpr uint32_t SLOT_FILE_MAGIC = 0x504B3848; // "PK8H" (invalidates old layouts)
+constexpr uint32_t SLOT_FILE_MAGIC = 0x504B3949; // "PK9I" (invalidates older layouts)
 
 struct DbSyncSnapshot {
   uint8_t  mask;
@@ -149,7 +150,6 @@ void setFlashLevel(uint8_t level) {
 // ================= BRIGHT-BAY INTEGRAL-IMAGE DETECTOR (160x120 QQVGA) =================
 bool autoDetectSlots(const uint8_t* srcFrame, SlotQuadUV outQuads[MAX_SLOTS], int& outCount) {
   outCount = 0;
-  constexpr size_t FRAME_BYTES = (size_t)FULL_W * FULL_H;
   const int IW = FULL_W + 1;
 
   uint8_t*  detMaskA   = (uint8_t*)heap_caps_malloc(FRAME_BYTES, MALLOC_CAP_SPIRAM);
@@ -159,7 +159,8 @@ bool autoDetectSlots(const uint8_t* srcFrame, SlotQuadUV outQuads[MAX_SLOTS], in
   uint32_t* detInteg   = (uint32_t*)heap_caps_malloc((size_t)(FULL_W + 1) * (FULL_H + 1) * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
 
   if (!detMaskA || !detMaskB || !detVisited || !detBfsQ || !detInteg) {
-    free(detMaskA); free(detMaskB); free(detVisited); free(detBfsQ); free(detInteg);
+    heap_caps_free(detMaskA); heap_caps_free(detMaskB); heap_caps_free(detVisited);
+    heap_caps_free(detBfsQ); heap_caps_free(detInteg);
     return false;
   }
 
@@ -307,7 +308,8 @@ bool autoDetectSlots(const uint8_t* srcFrame, SlotQuadUV outQuads[MAX_SLOTS], in
     }
   }
 
-  free(detMaskA); free(detMaskB); free(detVisited); free(detBfsQ); free(detInteg);
+  heap_caps_free(detMaskA); heap_caps_free(detMaskB); heap_caps_free(detVisited);
+  heap_caps_free(detBfsQ); heap_caps_free(detInteg);
 
   // 5. Sort left-to-right columns, then top-to-bottom within each column
   for (int i = 0; i < outCount - 1; i++) {
@@ -488,11 +490,10 @@ void evaluateAndCommit(uint8_t scanId, int n, const uint8_t* states,
     return;
   }
 
-  // RULE 2: Discard entire update if ANY slot is undefined or below confidence floor
+  // RULE 2: Discard entire update if ANY slot is below confidence floor
   uint8_t candidateMask = 0;
   for (int i = 0; i < EXPECTED_SLOTS; i++) {
-    if ((states[i] != CLS_EMPTY && states[i] != CLS_PARKED) ||
-        confs[i] < MIN_CONFIDENCE) {
+    if (confs[i] < MIN_CONFIDENCE) {
       hasCandidate = false;
       stableStreak = 0;
       return;
@@ -610,7 +611,7 @@ void visionAndDecisionTask(void* pv) {
   uint8_t states[EXPECTED_SLOTS];
   uint8_t confs[EXPECTED_SLOTS];
   for (int i = 0; i < EXPECTED_SLOTS; i++) {
-    states[i] = CLS_UNDEFINED;
+    states[i] = CLS_EMPTY;
     confs[i] = 0;
   }
 
@@ -634,7 +635,7 @@ void visionAndDecisionTask(void* pv) {
     }
 
     camera_fb_t* fb = esp_camera_fb_get();
-    if (!fb || !fb->buf || fb->width != FULL_W || fb->height != FULL_H || fb->len < (size_t)(FULL_W * FULL_H)) {
+    if (!fb || !fb->buf || fb->width != FULL_W || fb->height != FULL_H || fb->len < FRAME_BYTES) {
       if (fb) esp_camera_fb_return(fb);
       if (++fbFailCount >= 5) {
         fbFailCount = 0;
@@ -700,7 +701,6 @@ void visionAndDecisionTask(void* pv) {
                        confirming ||
                        (idx == rrSlot) ||
                        (mad >= CHANGE_MAD_THRESH) ||
-                       (states[idx] == CLS_UNDEFINED) ||
                        (confs[idx] < MIN_CONFIDENCE);
       if (needInfer) {
         memcpy(prevGrays[idx], currGrays[idx], SLOT_BYTES);
@@ -727,7 +727,7 @@ void visionAndDecisionTask(void* pv) {
                     (unsigned)inferredThisFrame, EXPECTED_SLOTS,
                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
       for (int i = 0; i < EXPECTED_SLOTS; i++) {
-        char c = (states[i] == CLS_PARKED) ? 'P' : ((states[i] == CLS_EMPTY) ? 'E' : 'U');
+        char c = (states[i] == CLS_PARKED) ? 'P' : 'E';
         Serial.printf(" S%d:%c%u", i, c, (unsigned)confs[i]);
       }
       Serial.println();
