@@ -16,7 +16,7 @@ class LocationService {
     AppSettings settings, {
     bool requestPermissionIfNeeded = true,
   }) async {
-    if (settings.useManualLocation) {
+    if (settings.manualCoordsEnabled) {
       return ResolvedLocation(
         latitude: settings.manualLat,
         longitude: settings.manualLng,

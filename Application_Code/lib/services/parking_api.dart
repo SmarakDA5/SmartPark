@@ -4,6 +4,20 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 import '../models/parking_models.dart';
 
+class PingResult {
+  final bool ok;
+  final int? statusCode;
+  final int latencyMs;
+  final String message;
+
+  const PingResult({
+    required this.ok,
+    this.statusCode,
+    required this.latencyMs,
+    required this.message,
+  });
+}
+
 class ParkingApi {
   final String _baseUrl;
   final http.Client _client;
@@ -29,8 +43,43 @@ class ParkingApi {
       await _client
           .get(Uri.parse('$_baseUrl/health'))
           .timeout(const Duration(seconds: 15));
-    } catch (_) {
-      // Best-effort wake-up for Render free tier
+    } catch (_) {}
+  }
+
+  Future<PingResult> pingHealth() async {
+    if (!isConfigured) {
+      return const PingResult(
+        ok: false,
+        latencyMs: 0,
+        message: 'Invalid API URL',
+      );
+    }
+    final sw = Stopwatch()..start();
+    try {
+      final res = await _client
+          .get(Uri.parse('$_baseUrl/health'))
+          .timeout(const Duration(seconds: 15));
+      sw.stop();
+      return PingResult(
+        ok: res.statusCode == 200,
+        statusCode: res.statusCode,
+        latencyMs: sw.elapsedMilliseconds,
+        message: 'HTTP ${res.statusCode} in ${sw.elapsedMilliseconds} ms',
+      );
+    } on TimeoutException {
+      sw.stop();
+      return PingResult(
+        ok: false,
+        latencyMs: sw.elapsedMilliseconds,
+        message: 'Timed out after ${sw.elapsedMilliseconds} ms',
+      );
+    } catch (e) {
+      sw.stop();
+      return PingResult(
+        ok: false,
+        latencyMs: sw.elapsedMilliseconds,
+        message: e.toString().replaceFirst('Exception: ', ''),
+      );
     }
   }
 
@@ -40,9 +89,7 @@ class ParkingApi {
     required int radiusM,
   }) async {
     if (!isConfigured) {
-      throw Exception(
-        'Render Server URL is not configured. Open Settings to set your live URL or enable Demo Preview.',
-      );
+      throw Exception('API Endpoint URL is not configured.');
     }
 
     final uri = Uri.parse('$_baseUrl/api/parking/nearby').replace(
@@ -61,9 +108,7 @@ class ParkingApi {
 
   Future<ParkingLot> fetchLotSnapshot(String deviceId) async {
     if (!isConfigured) {
-      throw Exception(
-        'Render Server URL is not configured. Open Settings to set your live URL.',
-      );
+      throw Exception('API Endpoint URL is not configured.');
     }
 
     final uri = Uri.parse(
@@ -84,17 +129,13 @@ class ParkingApi {
             detail = parsed['error'].toString();
           }
         } catch (_) {}
-        throw Exception('Server error (HTTP ${res.statusCode}): $detail');
+        throw Exception('HTTP ${res.statusCode}: $detail');
       }
       return res;
     } on TimeoutException {
-      throw Exception(
-        'Server timed out while waking up. Wait a moment and tap Retry.',
-      );
+      throw Exception('Server timed out. Pull down to retry.');
     } on SocketException {
-      throw Exception(
-        'Cannot reach server. Check internet connection or Server URL in Settings.',
-      );
+      throw Exception('Cannot reach server.');
     }
   }
 

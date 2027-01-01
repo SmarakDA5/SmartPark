@@ -1,61 +1,128 @@
 import 'package:flutter/material.dart';
 
-class AppColors {
-  static const Color bg = Color(0xFF0D1117);
-  static const Color surface = Color(0xFF161B22);
-  static const Color surfaceAlt = Color(0xFF1F2630);
-  static const Color border = Color(0xFF2D3542);
-  static const Color accent = Color(0xFF2979FF);
-  static const Color free = Color(0xFF00C853);
-  static const Color occupied = Color(0xFFFF5252);
-  static const Color warn = Color(0xFFFFB300);
-  static const Color textMuted = Color(0xFF9BA7B4);
-}
+class SmartParkPalette extends ThemeExtension<SmartParkPalette> {
+  final bool isDark;
+  final Color canvas;
+  final Color tray;
+  final Color card;
+  final Color ink;
+  final Color mutedInk;
+  final Color free;
+  final Color occupied;
+  final Color hairline;
 
-ThemeData buildSmartParkTheme() {
-  final base = ThemeData(
-    useMaterial3: true,
-    brightness: Brightness.dark,
-    scaffoldBackgroundColor: AppColors.bg,
-    colorScheme: ColorScheme.fromSeed(
-      seedColor: AppColors.accent,
-      brightness: Brightness.dark,
-      surface: AppColors.surface,
-    ),
+  const SmartParkPalette({
+    required this.isDark,
+    required this.canvas,
+    required this.tray,
+    required this.card,
+    required this.ink,
+    required this.mutedInk,
+    required this.free,
+    required this.occupied,
+    required this.hairline,
+  });
+
+  static const SmartParkPalette light = SmartParkPalette(
+    isDark: false,
+    canvas: Color(0xFFE5F2E5),
+    tray: Color(0xFFF0F6F0),
+    card: Color(0xFFFFFFFF),
+    ink: Color(0xFF111613),
+    mutedInk: Color(0xFF5A6B5E),
+    free: Color(0xFFC1FF72),
+    occupied: Color(0xFFFF5757),
+    hairline: Color(0x00000000),
   );
 
-  return base.copyWith(
-    appBarTheme: const AppBarTheme(
-      backgroundColor: AppColors.bg,
-      elevation: 0,
-      scrolledUnderElevation: 0,
-      centerTitle: false,
-      titleTextStyle: TextStyle(
-        color: Colors.white,
-        fontSize: 20,
-        fontWeight: FontWeight.w700,
-        letterSpacing: -0.3,
-      ),
+  static const SmartParkPalette dark = SmartParkPalette(
+    isDark: true,
+    canvas: Color(0xFF0F1511),
+    tray: Color(0xFF17201A),
+    card: Color(0xFF1F2B23),
+    ink: Color(0xFFE8F2EA),
+    mutedInk: Color(0xFF93A898),
+    free: Color(0xFFC1FF72),
+    occupied: Color(0xFFFF5757),
+    hairline: Color(0xFF2A382E),
+  );
+
+  List<BoxShadow> get cardShadow => isDark
+      ? const []
+      : const [
+          BoxShadow(
+            color: Color.fromRGBO(0, 0, 0, 0.06),
+            blurRadius: 14,
+            offset: Offset(0, 4),
+          ),
+        ];
+
+  Border? get cardBorder =>
+      isDark ? Border.all(color: hairline, width: 1) : null;
+
+  @override
+  SmartParkPalette copyWith({
+    bool? isDark,
+    Color? canvas,
+    Color? tray,
+    Color? card,
+    Color? ink,
+    Color? mutedInk,
+    Color? free,
+    Color? occupied,
+    Color? hairline,
+  }) =>
+      SmartParkPalette(
+        isDark: isDark ?? this.isDark,
+        canvas: canvas ?? this.canvas,
+        tray: tray ?? this.tray,
+        card: card ?? this.card,
+        ink: ink ?? this.ink,
+        mutedInk: mutedInk ?? this.mutedInk,
+        free: free ?? this.free,
+        occupied: occupied ?? this.occupied,
+        hairline: hairline ?? this.hairline,
+      );
+
+  @override
+  SmartParkPalette lerp(ThemeExtension<SmartParkPalette>? other, double t) {
+    if (other is! SmartParkPalette) return this;
+    return SmartParkPalette(
+      isDark: t < 0.5 ? isDark : other.isDark,
+      canvas: Color.lerp(canvas, other.canvas, t)!,
+      tray: Color.lerp(tray, other.tray, t)!,
+      card: Color.lerp(card, other.card, t)!,
+      ink: Color.lerp(ink, other.ink, t)!,
+      mutedInk: Color.lerp(mutedInk, other.mutedInk, t)!,
+      free: Color.lerp(free, other.free, t)!,
+      occupied: Color.lerp(occupied, other.occupied, t)!,
+      hairline: Color.lerp(hairline, other.hairline, t)!,
+    );
+  }
+}
+
+extension SmartParkPaletteContext on BuildContext {
+  SmartParkPalette get sp =>
+      Theme.of(this).extension<SmartParkPalette>() ?? SmartParkPalette.light;
+}
+
+ThemeData buildSmartParkTheme({required bool darkMode}) {
+  final p = darkMode ? SmartParkPalette.dark : SmartParkPalette.light;
+  final brightness = darkMode ? Brightness.dark : Brightness.light;
+
+  return ThemeData(
+    useMaterial3: true,
+    brightness: brightness,
+    scaffoldBackgroundColor: p.canvas,
+    colorScheme: ColorScheme.fromSeed(
+      seedColor: p.free,
+      brightness: brightness,
+      surface: p.card,
     ),
-    cardTheme: CardThemeData(
-      color: AppColors.surface,
-      elevation: 0,
-      margin: EdgeInsets.zero,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: const BorderSide(color: AppColors.border, width: 1),
-      ),
-    ),
-    dividerTheme: const DividerThemeData(
-      color: AppColors.border,
-      thickness: 1,
-    ),
-    chipTheme: base.chipTheme.copyWith(
-      backgroundColor: AppColors.surface,
-      selectedColor: const Color.fromRGBO(41, 121, 255, 0.24),
-      side: const BorderSide(color: AppColors.border),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      labelStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-    ),
+    extensions: [p],
+    textTheme: ThemeData(brightness: brightness).textTheme.apply(
+          bodyColor: p.ink,
+          displayColor: p.ink,
+        ),
   );
 }

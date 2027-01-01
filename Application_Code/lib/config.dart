@@ -1,14 +1,13 @@
-// Default Render API URL (public endpoint, zero secrets).
-// Can also be changed inside the app's Settings sheet without rebuilding.
 const String kDefaultRenderBaseUrl = 'https://smartpark-n17i.onrender.com';
+const String kAppVersion = '1.0.0';
 
-const List<int> kRadiusOptionsMeters = [200, 1000, 2000, 3000, 5000];
-const int kDefaultRadiusMeters = 3000;
+const double kDefaultMaxRadiusKm = 10.0;
+const int kDefaultPollIntervalSec = 5;
+const List<int> kPollIntervalOptions = [2, 5, 10];
 
-// Auto-track movement thresholds (protects Render free tier & ORS 500/day quota)
-const int kAutoTrackDistanceMeters = 120;
-const int kAutoTrackCooldownSeconds = 25;
-
-// Fallback coordinates used only when Manual Location is enabled in Settings
 const double kDefaultManualLat = 22.439100;
 const double kDefaultManualLng = 88.401200;
+
+const double kWideLayoutBreakpoint = 820.0;
+const int kRenderMaxRadiusMeters = 25000;
+const int kAutoTrackDistanceMeters = 120;

@@ -1,135 +1,111 @@
+import 'dart:math' as math;
 import '../models/parking_models.dart';
 
-// Generates realistic mock lots around the active coordinate when Demo Preview is toggled in Settings.
 class DemoData {
-  static NearbySearchResponse buildNearby({
+  static List<ParkingLot> buildLots({
     required double lat,
     required double lng,
-    required int radiusM,
   }) {
     final now = DateTime.now();
-
-    final allLots = <ParkingLot>[
+    return [
       ParkingLot(
-        deviceId: 'LOT-A-01',
-        location: 'Central Plaza — Ground Bay',
-        latitude: lat + 0.0012,
-        longitude: lng + 0.0008,
+        deviceId: 'Lot 1',
+        location: 'Central Plaza',
+        latitude: lat + 0.0028,
+        longitude: lng + 0.0018,
         camOnline: true,
-        boardAspect: 1.5,
+        boardAspect: 0.78,
         activeSlots: 8,
         occupiedCount: 3,
         freeCount: 5,
         lastScanId: 42,
-        updatedAt: now.subtract(const Duration(seconds: 18)),
-        straightLineM: 155,
-        roadDistanceM: 190,
-        etaSeconds: 55,
-        slots: _buildTwoRowGrid(occupiedIndices: {0, 2, 5}),
+        updatedAt: now,
+        straightLineM: 360,
+        roadDistanceM: 420,
+        etaSeconds: 95,
+        slots: buildMockupLayout(occupiedIndices: {0, 2, 5}),
       ),
       ParkingLot(
-        deviceId: 'LOT-B-02',
-        location: 'Metro Gate 2 — North Lot',
-        latitude: lat + 0.0085,
-        longitude: lng - 0.0042,
+        deviceId: 'Lot 2',
+        location: 'North Gate Annex',
+        latitude: lat + 0.0110,
+        longitude: lng - 0.0065,
         camOnline: true,
-        boardAspect: 1.5,
-        activeSlots: 8,
-        occupiedCount: 6,
-        freeCount: 2,
-        lastScanId: 118,
-        updatedAt: now.subtract(const Duration(minutes: 2)),
-        straightLineM: 1040,
-        roadDistanceM: 1380,
-        etaSeconds: 240,
-        slots: _buildAngledGrid(occupiedIndices: {0, 1, 3, 4, 6, 7}),
-      ),
-      ParkingLot(
-        deviceId: 'LOT-C-03',
-        location: 'Tech Park Annex — Block C',
-        latitude: lat - 0.0220,
-        longitude: lng + 0.0155,
-        camOnline: true,
-        boardAspect: 1.5,
+        boardAspect: 0.78,
         activeSlots: 8,
         occupiedCount: 1,
         freeCount: 7,
-        lastScanId: 79,
-        updatedAt: now.subtract(const Duration(minutes: 5)),
-        straightLineM: 2910,
-        roadDistanceM: 3420,
-        etaSeconds: 510,
-        slots: _buildTwoRowGrid(occupiedIndices: {4}),
+        lastScanId: 88,
+        updatedAt: now,
+        straightLineM: 1390,
+        roadDistanceM: 1750,
+        etaSeconds: 260,
+        slots: buildMockupLayout(occupiedIndices: {4}),
+      ),
+      ParkingLot(
+        deviceId: 'Lot 3',
+        location: 'West Station Deck',
+        latitude: lat - 0.0290,
+        longitude: lng + 0.0210,
+        camOnline: true,
+        boardAspect: 0.78,
+        activeSlots: 8,
+        occupiedCount: 5,
+        freeCount: 3,
+        lastScanId: 114,
+        updatedAt: now,
+        straightLineM: 3890,
+        roadDistanceM: 4600,
+        etaSeconds: 590,
+        slots: buildMockupLayout(occupiedIndices: {0, 1, 3, 6, 7}),
       ),
     ];
-
-    final filtered = allLots
-        .where((l) => (l.roadDistanceM ?? l.straightLineM ?? 0) <= radiusM)
-        .toList();
-
-    return NearbySearchResponse(
-      originLat: lat,
-      originLng: lng,
-      radiusM: radiusM,
-      distanceSource: 'openrouteservice',
-      count: filtered.length,
-      lots: filtered,
-    );
   }
 
-  static List<ParkingSlot> _buildTwoRowGrid({
+  // Matches the crisp 8-bay vertical-top + horizontal-bottom mockup layout
+  static List<ParkingSlot> buildMockupLayout({
     required Set<int> occupiedIndices,
   }) {
-    const xs = [0.20, 0.40, 0.60, 0.80];
-    const ys = [0.27, 0.73];
-    final slots = <ParkingSlot>[];
-    int idx = 0;
-    for (final y in ys) {
-      for (final x in xs) {
-        final occ = occupiedIndices.contains(idx);
-        slots.add(
-          ParkingSlot(
-            slotIndex: idx,
-            status: occ ? 'parked' : 'empty',
-            isOccupied: occ,
-            posX: x,
-            posY: y,
-            slotW: 0.13,
-            slotH: 0.24,
-            angleDeg: 0.0,
-          ),
-        );
-        idx++;
-      }
-    }
-    return slots;
+    final specs = <List<double>>[
+      // Top row: 4 vertical bays
+      [0.17, 0.24, 0.16, 0.30, 0.0],
+      [0.39, 0.24, 0.16, 0.30, 0.0],
+      [0.61, 0.24, 0.16, 0.30, 0.0],
+      [0.83, 0.24, 0.16, 0.30, 0.0],
+      // Bottom section: 4 horizontal bays (2x2)
+      [0.30, 0.63, 0.34, 0.16, 0.0],
+      [0.70, 0.63, 0.34, 0.16, 0.0],
+      [0.30, 0.82, 0.34, 0.16, 0.0],
+      [0.70, 0.82, 0.34, 0.16, 0.0],
+    ];
+    return [
+      for (int i = 0; i < specs.length; i++)
+        ParkingSlot(
+          slotIndex: i,
+          status: occupiedIndices.contains(i) ? 'parked' : 'empty',
+          isOccupied: occupiedIndices.contains(i),
+          posX: specs[i][0],
+          posY: specs[i][1],
+          slotW: specs[i][2],
+          slotH: specs[i][3],
+          angleDeg: specs[i][4],
+        ),
+    ];
   }
 
-  static List<ParkingSlot> _buildAngledGrid({
-    required Set<int> occupiedIndices,
-  }) {
-    const xs = [0.20, 0.40, 0.60, 0.80];
-    const ys = [0.28, 0.72];
-    final slots = <ParkingSlot>[];
-    int idx = 0;
-    for (final y in ys) {
-      for (final x in xs) {
-        final occ = occupiedIndices.contains(idx);
-        slots.add(
-          ParkingSlot(
-            slotIndex: idx,
-            status: occ ? 'parked' : 'empty',
-            isOccupied: occ,
-            posX: x,
-            posY: y,
-            slotW: 0.12,
-            slotH: 0.23,
-            angleDeg: -22.0,
-          ),
-        );
-        idx++;
-      }
-    }
-    return slots;
+  static List<ParkingLot> flipRandomBays(
+    List<ParkingLot> lots,
+    math.Random rng,
+  ) {
+    if (lots.isEmpty) return lots;
+    final next = List<ParkingLot>.from(lots);
+    final lotIdx = rng.nextInt(next.length);
+    final lot = next[lotIdx];
+    if (lot.slots.isEmpty) return lots;
+    final slotIdx = rng.nextInt(lot.slots.length);
+    final slots = List<ParkingSlot>.from(lot.slots);
+    slots[slotIdx] = slots[slotIdx].copyWithOccupancy(!slots[slotIdx].isOccupied);
+    next[lotIdx] = lot.copyWithSlots(slots);
+    return next;
   }
 }

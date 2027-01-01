@@ -1,8 +1,21 @@
+import 'dart:math' as math;
+
 enum LocationSource {
   gpsLive,
   gpsCached,
   approxNetwork,
   manual,
+}
+
+enum LotFilterMode {
+  closest,
+  mostFree,
+  limitless,
+}
+
+enum DistanceUnit {
+  km,
+  mi,
 }
 
 class ResolvedLocation {
@@ -47,7 +60,18 @@ class ParkingSlot {
     required this.angleDeg,
   });
 
-  String get label => 'S${slotIndex + 1}';
+  String get label => 'S$slotIndex';
+
+  ParkingSlot copyWithOccupancy(bool occupied) => ParkingSlot(
+        slotIndex: slotIndex,
+        status: occupied ? 'parked' : 'empty',
+        isOccupied: occupied,
+        posX: posX,
+        posY: posY,
+        slotW: slotW,
+        slotH: slotH,
+        angleDeg: angleDeg,
+      );
 
   factory ParkingSlot.fromJson(Map<String, dynamic> j) => ParkingSlot(
         slotIndex: (j['slot_index'] as num).toInt(),
@@ -98,8 +122,13 @@ class ParkingLot {
 
   int? get bestDistanceM => roadDistanceM ?? straightLineM;
 
-  List<ParkingSlot> get freeSlots =>
-      slots.where((s) => !s.isOccupied).toList(growable: false);
+  int distanceFromMeters(double? userLat, double? userLng) {
+    if (roadDistanceM != null) return roadDistanceM!;
+    if (userLat != null && userLng != null) {
+      return haversineMeters(userLat, userLng, latitude, longitude).round();
+    }
+    return straightLineM ?? 0;
+  }
 
   ParkingLot copyWithSnapshot(ParkingLot fresh) => ParkingLot(
         deviceId: fresh.deviceId,
@@ -118,6 +147,28 @@ class ParkingLot {
         etaSeconds: etaSeconds,
         slots: fresh.slots,
       );
+
+  ParkingLot copyWithSlots(List<ParkingSlot> updatedSlots, {DateTime? now}) {
+    final occ = updatedSlots.where((s) => s.isOccupied).length;
+    final free = updatedSlots.length - occ;
+    return ParkingLot(
+      deviceId: deviceId,
+      location: location,
+      latitude: latitude,
+      longitude: longitude,
+      camOnline: camOnline,
+      boardAspect: boardAspect,
+      activeSlots: updatedSlots.length,
+      occupiedCount: occ,
+      freeCount: free,
+      lastScanId: lastScanId + 1,
+      updatedAt: now ?? DateTime.now(),
+      straightLineM: straightLineM,
+      roadDistanceM: roadDistanceM,
+      etaSeconds: etaSeconds,
+      slots: updatedSlots,
+    );
+  }
 
   factory ParkingLot.fromJson(Map<String, dynamic> j) {
     final rawAspect = (j['board_aspect'] as num?)?.toDouble() ?? 1.5;
@@ -162,16 +213,6 @@ class NearbySearchResponse {
     required this.lots,
   });
 
-  NearbySearchResponse copyWithLots(List<ParkingLot> updatedLots) =>
-      NearbySearchResponse(
-        originLat: originLat,
-        originLng: originLng,
-        radiusM: radiusM,
-        distanceSource: distanceSource,
-        count: updatedLots.length,
-        lots: updatedLots,
-      );
-
   factory NearbySearchResponse.fromJson(Map<String, dynamic> j) {
     final origin = (j['origin'] as Map<String, dynamic>?) ?? const {};
     final rawLots = (j['lots'] as List<dynamic>?) ?? const [];
@@ -186,4 +227,73 @@ class NearbySearchResponse {
           .toList(),
     );
   }
+}
+
+double haversineMeters(double lat1, double lng1, double lat2, double lng2) {
+  const earthRadiusM = 6371000.0;
+  final dLat = (lat2 - lat1) * math.pi / 180.0;
+  final dLng = (lng2 - lng1) * math.pi / 180.0;
+  final rLat1 = lat1 * math.pi / 180.0;
+  final rLat2 = lat2 * math.pi / 180.0;
+  final sinLat = math.sin(dLat / 2.0);
+  final sinLng = math.sin(dLng / 2.0);
+  final a = (sinLat * sinLat + math.cos(rLat1) * math.cos(rLat2) * sinLng * sinLng)
+      .clamp(0.0, 1.0);
+  return 2.0 * earthRadiusM * math.asin(math.sqrt(a));
+}
+
+String formatDistance(int? meters, DistanceUnit unit) {
+  if (meters == null) return 'Distance unavailable';
+  if (unit == DistanceUnit.mi) {
+    final miles = meters / 1609.344;
+    return '${miles.toStringAsFixed(miles < 10 ? 1 : 0)} mi';
+  }
+  final km = meters / 1000.0;
+  return '${km.toStringAsFixed(km < 10 ? 1 : 0)} km';
+}
+
+List<ParkingLot> filterAndSortLots({
+  required List<ParkingLot> lots,
+  required LotFilterMode mode,
+  required double maxRadiusKm,
+  required double? userLat,
+  required double? userLng,
+}) {
+  final hasCoords = userLat != null && userLng != null;
+  final maxMeters = maxRadiusKm * 1000.0;
+
+  double distOf(ParkingLot lot) {
+    if (lot.roadDistanceM != null) return lot.roadDistanceM!.toDouble();
+    if (hasCoords) {
+      return haversineMeters(userLat, userLng, lot.latitude, lot.longitude);
+    }
+    return lot.straightLineM?.toDouble() ?? double.infinity;
+  }
+
+  final filtered = (mode == LotFilterMode.limitless || !hasCoords)
+      ? List<ParkingLot>.from(lots)
+      : lots.where((lot) => distOf(lot) <= maxMeters).toList();
+
+  switch (mode) {
+    case LotFilterMode.closest:
+      filtered.sort((a, b) {
+        final cmp = distOf(a).compareTo(distOf(b));
+        return cmp != 0 ? cmp : a.deviceId.compareTo(b.deviceId);
+      });
+      break;
+    case LotFilterMode.mostFree:
+      filtered.sort((a, b) {
+        final cmp = b.freeCount.compareTo(a.freeCount);
+        return cmp != 0 ? cmp : distOf(a).compareTo(distOf(b));
+      });
+      break;
+    case LotFilterMode.limitless:
+      if (hasCoords) {
+        filtered.sort((a, b) => distOf(a).compareTo(distOf(b)));
+      } else {
+        filtered.sort((a, b) => a.location.compareTo(b.location));
+      }
+      break;
+  }
+  return filtered;
 }
