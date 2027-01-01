@@ -80,7 +80,7 @@ struct SavedSlotFile {
   uint8_t  count;
   SlotQuadUV quads[MAX_SLOTS];
 };
-constexpr uint32_t SLOT_FILE_MAGIC = 0x504B3747; // "PK7G" (invalidates old HQVGA layouts)
+constexpr uint32_t SLOT_FILE_MAGIC = 0x504B3848; // "PK8H" (invalidates old layouts)
 
 struct DbSyncSnapshot {
   uint8_t  mask;
@@ -146,221 +146,182 @@ void setFlashLevel(uint8_t level) {
   ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_4);
 }
 
-// ================= DIRECT SPOT-ONLY EMPTY-BOARD AUTO-DETECTION =================
-void morph1D(const uint8_t* src, uint8_t* dst, int w, int h, int r, bool isDilate) {
-  uint8_t* tmp = (uint8_t*)heap_caps_malloc(w * h, MALLOC_CAP_SPIRAM);
-  if (!tmp) { memcpy(dst, src, w * h); return; }
-
-  for (int y = 0; y < h; y++) {
-    const uint8_t* sr = src + y * w;
-    uint8_t* dr = tmp + y * w;
-    for (int x = 0; x < w; x++) {
-      uint8_t v = isDilate ? 0 : 1;
-      for (int k = max(0, x - r); k <= min(w - 1, x + r); k++) {
-        if (isDilate ? (sr[k] != 0) : (sr[k] == 0)) { v = isDilate ? 1 : 0; break; }
-      }
-      dr[x] = v;
-    }
-  }
-  for (int y = 0; y < h; y++) {
-    int y0 = max(0, y - r), y1 = min(h - 1, y + r);
-    for (int x = 0; x < w; x++) {
-      uint8_t v = isDilate ? 0 : 1;
-      for (int k = y0; k <= y1; k++) {
-        uint8_t p = tmp[k * w + x];
-        if (isDilate ? (p != 0) : (p == 0)) { v = isDilate ? 1 : 0; break; }
-      }
-      dst[y * w + x] = v;
-    }
-  }
-  free(tmp);
-}
-
-struct DetectedBay { float cx, cy, w, l, ux, uy, vx, vy; int area; };
-
+// ================= BRIGHT-BAY INTEGRAL-IMAGE DETECTOR (160x120 QQVGA) =================
 bool autoDetectSlots(const uint8_t* srcFrame, SlotQuadUV outQuads[MAX_SLOTS], int& outCount) {
-  const int RW = FULL_W, RH = FULL_H, N = RW * RH;
+  outCount = 0;
+  constexpr size_t FRAME_BYTES = (size_t)FULL_W * FULL_H;
+  const int IW = FULL_W + 1;
 
-  uint8_t*  binRaw    = (uint8_t*)heap_caps_malloc(N, MALLOC_CAP_SPIRAM);
-  uint8_t*  binTmp    = (uint8_t*)heap_caps_malloc(N, MALLOC_CAP_SPIRAM);
-  uint8_t*  binClosed = (uint8_t*)heap_caps_malloc(N, MALLOC_CAP_SPIRAM);
-  uint8_t*  visited   = (uint8_t*)heap_caps_calloc(N, 1, MALLOC_CAP_SPIRAM);
-  uint16_t* qBuf      = (uint16_t*)heap_caps_malloc(N * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+  uint8_t*  detMaskA   = (uint8_t*)heap_caps_malloc(FRAME_BYTES, MALLOC_CAP_SPIRAM);
+  uint8_t*  detMaskB   = (uint8_t*)heap_caps_malloc(FRAME_BYTES, MALLOC_CAP_SPIRAM);
+  uint8_t*  detVisited = (uint8_t*)heap_caps_malloc(FRAME_BYTES, MALLOC_CAP_SPIRAM);
+  uint16_t* detBfsQ    = (uint16_t*)heap_caps_malloc(FRAME_BYTES * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+  uint32_t* detInteg   = (uint32_t*)heap_caps_malloc((size_t)(FULL_W + 1) * (FULL_H + 1) * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
 
-  if (!binRaw || !binTmp || !binClosed || !visited || !qBuf) {
-    free(binRaw); free(binTmp); free(binClosed); free(visited); free(qBuf);
+  if (!detMaskA || !detMaskB || !detVisited || !detBfsQ || !detInteg) {
+    free(detMaskA); free(detMaskB); free(detVisited); free(detBfsQ); free(detInteg);
     return false;
   }
 
-  const int TW = RW / 4, TH = RH / 4;
-  for (int ty = 0; ty < 4; ty++) {
-    for (int tx = 0; tx < 4; tx++) {
-      uint8_t minL = 255, maxL = 0;
-      for (int y = ty * TH; y < (ty + 1) * TH; y++) {
-        for (int x = tx * TW; x < (tx + 1) * TW; x++) {
-          uint8_t p = srcFrame[y * RW + x];
-          if (p < minL) minL = p;
-          if (p > maxL) maxL = p;
-        }
-      }
-      int thresh = (maxL - minL < 35) ? 256 : (minL + (int)((maxL - minL) * 0.55f));
-      for (int y = ty * TH; y < (ty + 1) * TH; y++) {
-        for (int x = tx * TW; x < (tx + 1) * TW; x++) {
-          binRaw[y * RW + x] = (srcFrame[y * RW + x] >= thresh) ? 1 : 0;
-        }
-      }
+  // 1. Integral image (161x121 uint32 in PSRAM) for fast 45x45 local-mean threshold
+  memset(detInteg, 0, (size_t)IW * sizeof(uint32_t));
+  for (int y = 0; y < FULL_H; y++) {
+    uint32_t rowSum = 0;
+    uint32_t* curRow        = detInteg + (y + 1) * IW;
+    const uint32_t* prevRow = detInteg + y * IW;
+    const uint8_t* sRow     = srcFrame + y * FULL_W;
+    curRow[0] = 0;
+    for (int x = 0; x < FULL_W; x++) {
+      rowSum += sRow[x];
+      curRow[x + 1] = prevRow[x + 1] + rowSum;
     }
   }
 
-  morph1D(binRaw, binTmp, RW, RH, CLOSE_RADIUS, true);
-  morph1D(binTmp, binClosed, RW, RH, CLOSE_RADIUS, false);
+  // Bright interior pixels (frame > localMean_45x45 + 10)
+  constexpr int R = 22;
+  for (int y = 0; y < FULL_H; y++) {
+    int ya = (y > R) ? (y - R) : 0;
+    int yb = (y + R < FULL_H) ? (y + R) : (FULL_H - 1);
+    const uint32_t* rTop = detInteg + ya * IW;
+    const uint32_t* rBot = detInteg + (yb + 1) * IW;
+    const uint8_t* sRow  = srcFrame + y * FULL_W;
+    uint8_t* mRow        = detMaskA + y * FULL_W;
+    for (int x = 0; x < FULL_W; x++) {
+      int xa = (x > R) ? (x - R) : 0;
+      int xb = (x + R < FULL_W) ? (x + R) : (FULL_W - 1);
+      uint32_t sum  = rBot[xb + 1] - rTop[xb + 1] - rBot[xa] + rTop[xa];
+      uint32_t mean = sum / (uint32_t)((yb - ya + 1) * (xb - xa + 1));
+      mRow[x] = (sRow[x] > mean + 10) ? 1 : 0;
+    }
+  }
 
-  DetectedBay foundBays[32];
-  int foundCnt = 0;
+  // 2. Erode 3x3 (strips thin outer white borders & road dashes) -> detMaskB
+  memset(detMaskB, 0, FRAME_BYTES);
+  for (int y = 1; y < FULL_H - 1; y++) {
+    for (int x = 1; x < FULL_W - 1; x++) {
+      int idx = y * FULL_W + x;
+      detMaskB[idx] = detMaskA[idx - FULL_W - 1] & detMaskA[idx - FULL_W] & detMaskA[idx - FULL_W + 1] &
+                      detMaskA[idx - 1]          & detMaskA[idx]          & detMaskA[idx + 1] &
+                      detMaskA[idx + FULL_W - 1] & detMaskA[idx + FULL_W] & detMaskA[idx + FULL_W + 1];
+    }
+  }
 
-  for (int sy = 0; sy < RH; sy++) {
-    for (int sx = 0; sx < RW; sx++) {
-      int start = sy * RW + sx;
-      if (visited[start] || !binClosed[start]) continue;
+  // 3. Dilate 5x5 (fuses each bay's 4 X-triangles back into 1 solid bay) -> detMaskA
+  memset(detMaskA, 0, FRAME_BYTES);
+  for (int y = 2; y < FULL_H - 2; y++) {
+    for (int x = 2; x < FULL_W - 2; x++) {
+      uint8_t v = 0;
+      for (int dy = -2; dy <= 2 && !v; dy++) {
+        const uint8_t* row = detMaskB + (y + dy) * FULL_W + x;
+        v = row[-2] | row[-1] | row[0] | row[1] | row[2];
+      }
+      detMaskA[y * FULL_W + x] = v;
+    }
+  }
+
+  // 4. Connected-component BFS on bright bay islands (detMaskA == 1)
+  struct DetCenter { float cx, cy; };
+  DetCenter centers[MAX_SLOTS];
+
+  memset(detVisited, 0, FRAME_BYTES);
+  for (int y = 2; y < FULL_H - 2; y++) {
+    for (int x = 2; x < FULL_W - 2; x++) {
+      int start = y * FULL_W + x;
+      if (!detMaskA[start] || detVisited[start]) continue;
 
       int head = 0, tail = 0;
-      qBuf[tail++] = start;
-      visited[start] = 1;
-      float sumX = 0, sumY = 0;
+      detVisited[start] = 1;
+      detBfsQ[tail++] = (uint16_t)start;
 
+      double sumX = 0, sumY = 0;
       while (head < tail) {
-        int cur = qBuf[head++];
-        int cx = cur % RW, cy = cur / RW;
+        int cur = detBfsQ[head++];
+        int cx = cur % FULL_W, cy = cur / FULL_W;
         sumX += cx; sumY += cy;
-
-        const int dx[4] = {1, -1, 0, 0}, dy[4] = {0, 0, 1, -1};
+        const int nb[4] = { cur - 1, cur + 1, cur - FULL_W, cur + FULL_W };
         for (int k = 0; k < 4; k++) {
-          int nx = cx + dx[k], ny = cy + dy[k];
-          if (nx < 0 || nx >= RW || ny < 0 || ny >= RH) continue;
-          int nIdx = ny * RW + nx;
-          if (!visited[nIdx] && binClosed[nIdx]) {
-            visited[nIdx] = 1;
-            qBuf[tail++] = nIdx;
+          int nxt = nb[k];
+          if (nxt < 0 || nxt >= (int)FRAME_BYTES) continue;
+          if (detMaskA[nxt] && !detVisited[nxt]) {
+            detVisited[nxt] = 1;
+            if (tail < (int)FRAME_BYTES) detBfsQ[tail++] = (uint16_t)nxt;
           }
         }
       }
 
-      if (tail < 90 || tail > 3500) continue;
+      if (tail < 260 || tail > 1600) continue;
 
-      float cx = sumX / tail, cy = sumY / tail;
-      float mu20 = 0, mu02 = 0, mu11 = 0;
-      for (int k = 0; k < tail; k++) {
-        float px = (qBuf[k] % RW) - cx;
-        float py = (qBuf[k] / RW) - cy;
-        mu20 += px * px; mu02 += py * py; mu11 += px * py;
+      float mx = (float)(sumX / tail), my = (float)(sumY / tail);
+      float sxx = 0, syy = 0, sxy = 0;
+      for (int i = 0; i < tail; i++) {
+        float dx = (detBfsQ[i] % FULL_W) - mx;
+        float dy = (detBfsQ[i] / FULL_W) - my;
+        sxx += dx * dx; syy += dy * dy; sxy += dx * dy;
       }
 
-      float angle = 0.5f * atan2f(2.0f * mu11, mu20 - mu02);
-      float vx = cosf(angle), vy = sinf(angle);
-      if ((fabsf(vy) >= fabsf(vx) && vy < 0) || (fabsf(vx) > fabsf(vy) && vx < 0)) {
-        vx = -vx; vy = -vy;
-      }
-      float ux = vy, uy = -vx;
+      float theta = 0.5f * atan2f(2.0f * sxy, sxx - syy);
+      float ax = cosf(theta), ay = sinf(theta);
+      float bx = -ay, by = ax;
 
       float minU = 1e9f, maxU = -1e9f, minV = 1e9f, maxV = -1e9f;
-      for (int k = 0; k < tail; k++) {
-        float px = (qBuf[k] % RW) - cx;
-        float py = (qBuf[k] / RW) - cy;
-        float pu = px * ux + py * uy;
-        float pv = px * vx + py * vy;
-        if (pu < minU) minU = pu; if (pu > maxU) maxU = pu;
-        if (pv < minV) minV = pv; if (pv > maxV) maxV = pv;
+      for (int i = 0; i < tail; i++) {
+        float dx = (detBfsQ[i] % FULL_W) - mx;
+        float dy = (detBfsQ[i] / FULL_W) - my;
+        float u = dx * ax + dy * ay;
+        float v = dx * bx + dy * by;
+        if (u < minU) minU = u; if (u > maxU) maxU = u;
+        if (v < minV) minV = v; if (v > maxV) maxV = v;
       }
 
-      float midU = 0.5f * (minU + maxU), midV = 0.5f * (minV + maxV);
-      float boxCx = cx + midU * ux + midV * vx;
-      float boxCy = cy + midU * uy + midV * vy;
-
-      float W = maxU - minU + 1.0f;
-      float L = maxV - minV + 1.0f;
-      if (W > L) {
-        float tmp = W; W = L; L = tmp;
-        float tx = ux, ty = uy; ux = vx; uy = vy; vx = -tx; vy = -ty;
+      float lenU = maxU - minU, lenV = maxV - minV;
+      float ux, uy, vx, vy, W, L, cU, cV;
+      if (lenU > lenV) {
+        ux = bx; uy = by; vx = -ax; vy = -ay;
+        W = lenV; L = lenU;
+        cU = 0.5f * (minV + maxV); cV = -0.5f * (minU + maxU);
+      } else {
+        ux = ax; uy = ay; vx = bx; vy = by;
+        W = lenU; L = lenV;
+        cU = 0.5f * (minU + maxU); cV = 0.5f * (minV + maxV);
       }
 
-      float aspect = L / W;
-      float rectFill = (float)tail / (W * L);
-      if (W < 8.0f || L < 12.0f || aspect < 1.10f || aspect > 3.4f || rectFill < 0.60f) continue;
+      float aspect   = L / fmaxf(W, 1.0f);
+      float rectFill = (float)tail / fmaxf(W * L, 1.0f);
+      if (W < 10.0f || L < 22.0f || L > 58.0f || aspect < 1.35f || aspect > 3.2f || rectFill < 0.62f) continue;
 
-      int whiteHits = 0;
-      for (int gy = 0; gy < 10; gy++) {
-        float lv = ((gy + 0.5f) / 10.0f - 0.5f) * (L * 0.80f);
-        for (int gx = 0; gx < 10; gx++) {
-          float lu = ((gx + 0.5f) / 10.0f - 0.5f) * (W * 0.80f);
-          int px = constrain((int)(boxCx + lu * ux + lv * vx), 0, RW - 1);
-          int py = constrain((int)(boxCy + lu * uy + lv * vy), 0, RH - 1);
-          whiteHits += binRaw[py * RW + px];
-        }
-      }
-      if (whiteHits < 20 || whiteHits > 95) continue;
+      float bcx = mx + cU * ux + cV * vx;
+      float bcy = my + cU * uy + cV * vy;
+      float angDeg = atan2f(uy, ux) * (180.0f / 3.14159265f);
+      if (angDeg >= 90.0f)      { ux = -ux; uy = -uy; vx = -vx; vy = -vy; }
+      else if (angDeg < -90.0f) { ux = -ux; uy = -uy; vx = -vx; vy = -vy; }
 
-      if (foundCnt < 32) {
-        foundBays[foundCnt++] = { boxCx, boxCy, W, L, ux, uy, vx, vy, tail };
-      }
-    }
-  }
-
-  free(binRaw); free(binTmp); free(binClosed); free(visited); free(qBuf);
-  if (foundCnt == 0) return false;
-
-  if (foundCnt > MAX_SLOTS) {
-    for (int i = 0; i < foundCnt - 1; i++) {
-      for (int j = i + 1; j < foundCnt; j++) {
-        if (foundBays[j].area > foundBays[i].area) {
-          DetectedBay t = foundBays[i]; foundBays[i] = foundBays[j]; foundBays[j] = t;
-        }
-      }
-    }
-    foundCnt = MAX_SLOTS;
-  }
-
-  float avgW = 0;
-  for (int i = 0; i < foundCnt; i++) avgW += foundBays[i].w;
-  float rowTol = (avgW / foundCnt) * 0.65f;
-
-  for (int i = 0; i < foundCnt - 1; i++) {
-    for (int j = i + 1; j < foundCnt; j++) {
-      if (foundBays[j].cy < foundBays[i].cy) {
-        DetectedBay t = foundBays[i]; foundBays[i] = foundBays[j]; foundBays[j] = t;
+      if (outCount < MAX_SLOTS) {
+        centers[outCount] = { bcx, bcy };
+        float tlx = (bcx - 0.5f * W * ux - 0.5f * L * vx) / FULL_W;
+        float tly = (bcy - 0.5f * W * uy - 0.5f * L * vy) / FULL_H;
+        outQuads[outCount].pTL = { tlx, tly };
+        outQuads[outCount].dU  = { (W * ux / FULL_W) / MODEL_W, (W * uy / FULL_H) / MODEL_W };
+        outQuads[outCount].dV  = { (L * vx / FULL_W) / MODEL_H, (L * vy / FULL_H) / MODEL_H };
+        outCount++;
       }
     }
   }
-  int start = 0;
-  while (start < foundCnt) {
-    float bandSumY = foundBays[start].cy;
-    int end = start + 1;
-    while (end < foundCnt && fabsf(foundBays[end].cy - (bandSumY / (end - start))) < rowTol) {
-      bandSumY += foundBays[end].cy;
-      end++;
-    }
-    for (int i = start; i < end - 1; i++) {
-      for (int j = i + 1; j < end; j++) {
-        if (foundBays[j].cx < foundBays[i].cx) {
-          DetectedBay t = foundBays[i]; foundBays[i] = foundBays[j]; foundBays[j] = t;
-        }
+
+  free(detMaskA); free(detMaskB); free(detVisited); free(detBfsQ); free(detInteg);
+
+  // 5. Sort left-to-right columns, then top-to-bottom within each column
+  for (int i = 0; i < outCount - 1; i++) {
+    for (int j = i + 1; j < outCount; j++) {
+      bool swap = (fabsf(centers[i].cx - centers[j].cx) > 22.0f)
+                    ? (centers[j].cx < centers[i].cx)
+                    : (centers[j].cy < centers[i].cy);
+      if (swap) {
+        DetCenter tc = centers[i]; centers[i] = centers[j]; centers[j] = tc;
+        SlotQuadUV tq = outQuads[i]; outQuads[i] = outQuads[j]; outQuads[j] = tq;
       }
     }
-    start = end;
   }
-
-  for (int i = 0; i < foundCnt; i++) {
-    const DetectedBay& b = foundBays[i];
-    float hw = b.w * 0.45f, hl = b.l * 0.45f;
-    Point2f tl = { (b.cx - hw * b.ux - hl * b.vx) / RW, (b.cy - hw * b.uy - hl * b.vy) / RH };
-    Point2f tr = { (b.cx + hw * b.ux - hl * b.vx) / RW, (b.cy + hw * b.uy - hl * b.vy) / RH };
-    Point2f bl = { (b.cx - hw * b.ux + hl * b.vx) / RW, (b.cy - hw * b.uy + hl * b.vy) / RH };
-
-    outQuads[i].pTL = tl;
-    outQuads[i].dU  = { (tr.x - tl.x) / MODEL_W, (tr.y - tl.y) / MODEL_W };
-    outQuads[i].dV  = { (bl.x - tl.x) / MODEL_H, (bl.y - tl.y) / MODEL_H };
-  }
-  outCount = foundCnt;
-  return true;
+  return outCount == EXPECTED_SLOTS;
 }
 
 // ================= LITTLEFS STORAGE =================
