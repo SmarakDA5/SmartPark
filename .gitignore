@@ -1,11 +1,17 @@
-# Microcontroller secrets
+# Secrets & local environment
 Microcontroller_Code/secrets.h
-
-# Render API secrets & dependencies
 Render_API/.env
-Render_API/node_modules/
+*.env
+*.jks
+key.properties
 
-# Flutter build & tool artifacts
+# Local-only calibration tools & staging
+Calibration/
+Calibration_Tool/
+release_staging/
+
+# Dependencies & build artifacts
+Render_API/node_modules/
 Application_Code/.dart_tool/
 Application_Code/.packages
 Application_Code/build/
